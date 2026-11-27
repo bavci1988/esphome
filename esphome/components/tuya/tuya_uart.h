@@ -14,6 +14,9 @@
 #include "tuya_low_power.h"
 #include "tuya_low_power_product.h"
 #include "tuya_low_power_wire_transactions.h"
+#ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
+#include "tuya_low_power_autobaud.h"
+#endif
 #endif  // USE_TUYA_LOW_POWER
 
 #ifdef USE_TIME
@@ -81,6 +84,9 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void set_status_pin(InternalGPIOPin *status_pin) { this->status_pin_ = status_pin; }
 #ifdef USE_TUYA_LOW_POWER
   void set_mcu_wake_pin(GPIOPin *pin) { this->mcu_wake_pin_ = pin; }
+#ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
+  void set_auto_baud(bool auto_baud) { this->auto_baud_ = auto_baud; }
+#endif
   /// Called once after boot, when the MCU's state is known and it takes writes.
   template<typename F> void add_on_mcu_ready_callback(F &&callback) {
     this->mcu_ready_callback_.add(std::forward<F>(callback));
@@ -125,6 +131,20 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void begin_low_power_product_retry_(uint32_t now);
   void poll_low_power_product_recovery_();
   void finish_low_power_sync_();
+  // auto_baud, in tuya_low_power_autobaud.cpp; without it the rate is fixed and these do nothing.
+  // start: true when the scan sends the product query. poll: false until the rate is found, so nothing else is
+  // sent. frame: false for a frame the scan took, which is not handled further.
+#ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
+  bool start_low_power_autobaud_();
+  bool poll_low_power_autobaud_();
+  bool low_power_autobaud_frame_(uint8_t command, const uint8_t *buffer, size_t len);
+  void dump_low_power_autobaud_();
+#else
+  bool start_low_power_autobaud_() { return false; }
+  bool poll_low_power_autobaud_() { return true; }
+  bool low_power_autobaud_frame_(uint8_t /*command*/, const uint8_t * /*buffer*/, size_t /*len*/) { return true; }
+  void dump_low_power_autobaud_() {}
+#endif
 #endif  // USE_TUYA_LOW_POWER
   void send_raw_command_(TuyaCommand command);
   void process_command_queue_();
@@ -154,6 +174,9 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   TuyaLowPowerWireTransactions lp_wire_{};
   TuyaLowPowerProductInfo lp_product_{};
   CallbackManager<void()> mcu_ready_callback_{};
+#ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
+  TuyaLowPowerAutoBaud lp_autobaud_{};
+#endif
   uint32_t lp_product_retry_at_{0};
   uint32_t lp_product_probe_ms_{0};  // Last product query of a recovery
   uint8_t lp_product_retries_{0};    // Fast CMD01 retries left before the slow ones
@@ -172,6 +195,9 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   ProductProbe lp_probe_pending_{ProductProbe::PRODUCT_PROBE_NONE};
   bool lp_mcu_wake_pulse_active_{false};
   uint8_t lp_network_status_{0xFF};
+#ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
+  bool auto_baud_{false};
+#endif
 #endif  // USE_TUYA_LOW_POWER
   TuyaInitState init_state_ = TuyaInitState::INIT_HEARTBEAT;
   bool init_failed_{false};

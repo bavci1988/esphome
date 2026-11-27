@@ -1,4 +1,5 @@
 substitutions:
+  auto_baud: "false"
   tx_pin: GPIO0
   rx_pin: GPIO2
   mcu_wake_pin: GPIO15

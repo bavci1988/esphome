@@ -50,10 +50,12 @@ def test_low_power_accepts_its_options(set_core_config: SetCoreConfigCallable) -
             "protocol": "low_power",
             "mcu_wake_pin": {"number": 12, "inverted": True},
             "on_mcu_ready": [{"delay": "1s"}],
+            "auto_baud": True,
         }
     )
 
     assert config["protocol"] == "low_power"
+    assert config["auto_baud"] is True
     assert config["mcu_wake_pin"]["inverted"] is True
     assert len(config["on_mcu_ready"]) == 1
 
@@ -74,6 +76,7 @@ def test_low_power_accepts_its_options(set_core_config: SetCoreConfigCallable) -
             {"on_mcu_ready": [{"delay": "1s"}]},
             "on_mcu_ready requires protocol: low_power",
         ),
+        ({"auto_baud": True}, "auto_baud requires protocol: low_power"),
     ],
 )
 def test_low_power_options_rejected(
@@ -82,3 +85,26 @@ def test_low_power_options_rejected(
     _esp32(set_core_config)
     with pytest.raises(cv.Invalid, match=message):
         CONFIG_SCHEMA(options)
+
+
+def test_auto_baud_off_by_default(set_core_config: SetCoreConfigCallable) -> None:
+    _esp32(set_core_config)
+
+    assert CONFIG_SCHEMA({"protocol": "low_power"})["auto_baud"] is False
+
+
+@pytest.mark.parametrize(
+    "platform_framework",
+    [
+        PlatformFramework.RP2040_ARDUINO,
+        PlatformFramework.BK72XX_ARDUINO,
+        PlatformFramework.HOST_NATIVE,
+    ],
+)
+def test_auto_baud_rejected_without_load_settings(
+    set_core_config: SetCoreConfigCallable, platform_framework: PlatformFramework
+) -> None:
+    # These UARTs cannot change their rate at run time
+    set_core_config(platform_framework)
+    with pytest.raises(cv.Invalid, match="auto_baud is only supported on ESP8266"):
+        CONFIG_SCHEMA({"protocol": "low_power", "auto_baud": True})

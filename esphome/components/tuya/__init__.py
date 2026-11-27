@@ -28,6 +28,7 @@ CONF_DATAPOINT_TYPE = "datapoint_type"
 CONF_STATUS_PIN = "status_pin"
 CONF_FORCE_TIME_SYNC = "force_time_sync"
 CONF_MCU_WAKE_PIN = "mcu_wake_pin"
+CONF_AUTO_BAUD = "auto_baud"
 
 tuya_ns = cg.esphome_ns.namespace("tuya")
 TuyaDatapointType = tuya_ns.enum("TuyaDatapointType", is_class=True)
@@ -95,6 +96,17 @@ def _validate_time_options(config: ConfigType) -> ConfigType:
     for key in (CONF_MCU_WAKE_PIN, CONF_ON_MCU_READY):
         if key in config and config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
             raise cv.Invalid(f"{key} requires protocol: low_power", path=[key])
+    if config[CONF_AUTO_BAUD]:
+        if config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
+            raise cv.Invalid(
+                f"{CONF_AUTO_BAUD} requires protocol: low_power", path=[CONF_AUTO_BAUD]
+            )
+        # Changing the rate at run time needs UARTComponent::load_settings()
+        if not (CORE.is_esp8266 or CORE.is_esp32):
+            raise cv.Invalid(
+                f"{CONF_AUTO_BAUD} is only supported on ESP8266 and ESP32",
+                path=[CONF_AUTO_BAUD],
+            )
     return config
 
 
@@ -119,6 +131,7 @@ UART_SCHEMA = cv.All(
             cv.Optional(CONF_PROTOCOL, default="standard"): cv.one_of(
                 "standard", PROTOCOL_LOW_POWER, lower=True
             ),
+            cv.Optional(CONF_AUTO_BAUD, default=False): cv.boolean,
             cv.Optional(CONF_MCU_WAKE_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_ON_MCU_READY): automation.validate_automation({}),
             cv.Optional(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
@@ -167,6 +180,9 @@ async def to_code(config: ConfigType | AutoLoad) -> None:
         # Standard Tuya builds must not carry the low-power driver code or state.
         cg.add_define("USE_TUYA_LOW_POWER")
         await cg.add_pin(var.set_mcu_wake_pin, config.get(CONF_MCU_WAKE_PIN))
+        if config[CONF_AUTO_BAUD]:
+            cg.add_define("USE_TUYA_LOW_POWER_AUTO_BAUD")
+            cg.add(var.set_auto_baud(True))
     if (time_id := config.get(CONF_TIME_ID)) is not None:
         await cg.add_variable(var.set_time_id, time_id)
         if config[CONF_FORCE_TIME_SYNC]:
