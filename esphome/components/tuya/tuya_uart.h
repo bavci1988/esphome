@@ -12,7 +12,9 @@
 #ifdef USE_TUYA_LOW_POWER
 #include <initializer_list>
 #include "tuya_low_power.h"
+#include "tuya_low_power_host.h"
 #include "tuya_low_power_product.h"
+#include "tuya_low_power_standby_state.h"
 #include "tuya_low_power_wire_transactions.h"
 #endif  // USE_TUYA_LOW_POWER
 
@@ -85,6 +87,12 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   template<typename F> void add_on_mcu_ready_callback(F &&callback) {
     this->mcu_ready_callback_.add(std::forward<F>(callback));
   }
+  /// Connects the platform's power management; call before setup().
+  void set_low_power_host(TuyaLowPowerHost *host) { this->lp_host_ = host; }
+  /// Standby steps, called by the host. True when the module may enter standby now.
+  bool low_power_prepare_for_standby();
+  void low_power_standby_cancelled();
+  void low_power_standby_resumed(bool expected_source, bool wake_gpio);
 #endif  // USE_TUYA_LOW_POWER
   TuyaInitState get_init_state();
 #ifdef USE_TIME
@@ -125,6 +133,31 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void begin_low_power_product_retry_(uint32_t now);
   void poll_low_power_product_recovery_();
   void finish_low_power_sync_();
+  // The sleep handshake, in tuya_low_power_sleep.cpp
+  void setup_low_power_sleep_();
+  void poll_low_power_sleep_();
+  void on_low_power_rx_byte_();
+  void on_low_power_frame_(uint8_t command, const uint8_t *data, size_t len);
+  void stop_low_power_sleep_();
+  void preempt_low_power_sleep_();
+  bool low_power_network_held_() const;
+  void configure_low_power_wake_lines_();
+  void handle_low_power_sleep_request_(const uint8_t *data, size_t len);
+  void handle_low_power_v3_sleep_(const uint8_t *data, size_t len);
+  void poll_low_power_v3_sleep_();
+  bool low_power_ready_for_sleep_(bool in_frame_handler = false) const;
+  const LogString *low_power_sleep_blocker_(bool in_frame_handler = false) const;
+  const LogString *low_power_standby_blocker_() const;
+  void update_low_power_sleep_lock_();
+  void fail_low_power_transport_(const LogString *reason);
+  uint8_t grant_low_power_sleep_();
+  void send_low_power_consent_(uint8_t command, uint8_t subcommand);
+  void poll_low_power_sleep_preflight_();
+  void cancel_low_power_preflight_(bool notify_mcu);
+  void poll_low_power_deferred_sleep_();
+  void cancel_low_power_standby_();
+  void send_low_power_awake_notification_();
+  void send_low_power_awake_frame_();
 #endif  // USE_TUYA_LOW_POWER
   void send_raw_command_(TuyaCommand command);
   void process_command_queue_();
@@ -172,6 +205,28 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   ProductProbe lp_probe_pending_{ProductProbe::PRODUCT_PROBE_NONE};
   bool lp_mcu_wake_pulse_active_{false};
   uint8_t lp_network_status_{0xFF};
+  TuyaLowPowerHost *lp_host_{nullptr};
+  // Why version-3 sleep offers are held back, nullptr while they run; logged when it changes
+  const LogString *lp_v3_sleep_blocked_{nullptr};
+  uint32_t lp_wake_guard_ms_{0};  // A wake or a new network state; no sleep for WAKE_GUARD_MS after it
+  uint32_t lp_cmd38_preflight_ms_{0};
+  uint32_t lp_cmd38_cooldown_ms_{0};  // Last busy answer for a cancelled preflight
+  uint32_t lp_cmd38_retry_ms_{0};     // Last deferred grant that had to stop the network services
+  uint32_t lp_v3_offer_ms_{0};
+  uint32_t lp_v3_idle_since_ms_{0};  // Last byte in either direction
+  TuyaLowPowerStandbyState lp_standby_{};
+  int8_t lp_wake_input_{-1};  // wk in the host's pin numbering
+  uint8_t lp_v3_last_answer_{0xFF};
+  // Network services are being stopped before a sleep request is answered
+  bool lp_cmd38_pending_ : 1 {false};
+  // A version-0 MCU asked for sleep and was told busy; it does not ask again until its next activity
+  bool lp_cmd38_deferred_ : 1 {false};
+  bool lp_mcu_wake_fresh_ : 1 {false};  // The last wake pulse is not answered yet
+  bool lp_awake_notification_pending_ : 1 {false};
+  bool lp_v3_offer_pending_ : 1 {false};
+  bool lp_wake_lines_configured_ : 1 {false};
+  // The wake output belongs to the host, not to the configuration
+  bool lp_mcu_wake_from_host_ : 1 {false};
 #endif  // USE_TUYA_LOW_POWER
   TuyaInitState init_state_ = TuyaInitState::INIT_HEARTBEAT;
   bool init_failed_{false};

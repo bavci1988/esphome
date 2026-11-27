@@ -60,6 +60,10 @@ void TuyaUART::setup() {
 }
 
 void TuyaUART::loop() {
+#ifdef USE_TUYA_LOW_POWER
+  if (this->available() != 0)
+    this->on_low_power_rx_byte_();
+#endif
   auto handler = [this](const uint8_t *frame, size_t len) { return this->handle_frame_(frame, len); };
   // Holds commands back for the whole read, the idle search and its log lines included
   this->handling_frame_ = true;

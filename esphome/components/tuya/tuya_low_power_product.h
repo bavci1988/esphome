@@ -16,9 +16,14 @@ struct TuyaLowPowerProductInfo {
 
   std::array<char, FIELD_SIZE> pid{};
   std::array<char, FIELD_SIZE> version{};
+  int wake_gpio{-1};      // wk: the MCU's wake line to the module, in the pin numbers of the original module
+  int mcu_wake_gpio{-1};  // mwk: the module's wake line to the MCU, same numbering
+  int sleep_mode{-1};     // sm: 0 hibernation, 1 standby on the MCU's CMD38, 2 standby offered by the module (0x91)
   // mwkpt: length of the wake pulse to the MCU. The original module firmware uses 50 ms when the MCU
   // does not report it and limits a reported value to 5..200 ms.
   uint32_t mcu_wake_pulse_ms{50};
+  // mwkp: active level of the wake line to the MCU; the original module firmware defaults to low.
+  bool mcu_wake_active_high{false};
 
   /// Index of the value after `"key":` in s[0..len), or len if the key is missing or malformed.
   static size_t find_key(const char *s, size_t len, const char *key) {
@@ -83,6 +88,14 @@ struct TuyaLowPowerProductInfo {
       *this = {};
       return false;
     }
+    // Without wk or sm standby is refused: it needs a known sleep mode and a matching wake line.
+    (void) get_integer(s, len, "wk", wake_gpio);
+    (void) get_integer(s, len, "mwk", mcu_wake_gpio);
+    if (get_integer(s, len, "sm", sleep_mode) && sleep_mode > 2)
+      sleep_mode = -1;
+    int level = 0;
+    if (get_integer(s, len, "mwkp", level))
+      mcu_wake_active_high = level == 1;
     int pulse_ms = 0;
     if (get_integer(s, len, "mwkpt", pulse_ms))
       mcu_wake_pulse_ms = pulse_ms < 5 ? 5 : (pulse_ms > 200 ? 200 : static_cast<uint32_t>(pulse_ms));
