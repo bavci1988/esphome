@@ -1,9 +1,15 @@
-from esphome import automation, pins
+from esphome import automation, final_validate as fv, pins
 from esphome.automation import parent_ref
 import esphome.codegen as cg
 from esphome.components import time, uart
 import esphome.config_validation as cv
-from esphome.const import CONF_PROTOCOL, CONF_SENSOR_DATAPOINT, CONF_TIME_ID
+from esphome.const import (
+    CONF_ID,
+    CONF_PROTOCOL,
+    CONF_SENSOR_DATAPOINT,
+    CONF_TIME_ID,
+    CONF_UART_ID,
+)
 from esphome.core import CORE, AutoLoad, CoroPriority, coroutine_with_priority
 from esphome.cpp_generator import MockObj
 from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
@@ -156,6 +162,22 @@ def _validate_config(value: ConfigType | AutoLoad) -> ConfigType | AutoLoad | cv
 CONFIG_SCHEMA = _validate_config
 
 
+def _final_validate(config: ConfigType | AutoLoad) -> ConfigType | AutoLoad:
+    # On ESP32 the rate is changed in place, which only the uart component's own UART can do
+    if isinstance(config, AutoLoad) or not config[CONF_AUTO_BAUD] or not CORE.is_esp32:
+        return config
+    bus = fv.get_declaring_config(config[CONF_UART_ID])
+    if not bus[CONF_ID].type.inherits_from(uart.IDFUARTComponent):
+        raise cv.Invalid(
+            f"{CONF_AUTO_BAUD} needs a UART of the uart component on ESP32",
+            path=[CONF_AUTO_BAUD],
+        )
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
+
+
 async def setup_tuya(var: MockObj, config: ConfigType) -> None:
     """Apply the base-class options; called from a transport's to_code()."""
     for dp in config.get(CONF_IGNORE_MCU_UPDATE_ON_DATAPOINTS, []):
@@ -182,7 +204,7 @@ async def to_code(config: ConfigType | AutoLoad) -> None:
         await cg.add_pin(var.set_mcu_wake_pin, config.get(CONF_MCU_WAKE_PIN))
         if config[CONF_AUTO_BAUD]:
             cg.add_define("USE_TUYA_LOW_POWER_AUTO_BAUD")
-            cg.add(var.set_auto_baud(True))
+            cg.add(var.enable_auto_baud())
     if (time_id := config.get(CONF_TIME_ID)) is not None:
         await cg.add_variable(var.set_time_id, time_id)
         if config[CONF_FORCE_TIME_SYNC]:

@@ -85,7 +85,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
 #ifdef USE_TUYA_LOW_POWER
   void set_mcu_wake_pin(GPIOPin *pin) { this->mcu_wake_pin_ = pin; }
 #ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
-  void set_auto_baud(bool auto_baud) { this->auto_baud_ = auto_baud; }
+  void enable_auto_baud() { this->lp_autobaud_.enable(); }
 #endif
   /// Called once after boot, when the MCU's state is known and it takes writes.
   template<typename F> void add_on_mcu_ready_callback(F &&callback) {
@@ -137,6 +137,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
 #ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
   bool start_low_power_autobaud_();
   bool poll_low_power_autobaud_();
+  bool set_low_power_baud_rate_(uint32_t baud);
   bool low_power_autobaud_frame_(uint8_t command, const uint8_t *buffer, size_t len);
   void dump_low_power_autobaud_();
 #else
@@ -195,9 +196,6 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   ProductProbe lp_probe_pending_{ProductProbe::PRODUCT_PROBE_NONE};
   bool lp_mcu_wake_pulse_active_{false};
   uint8_t lp_network_status_{0xFF};
-#ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
-  bool auto_baud_{false};
-#endif
 #endif  // USE_TUYA_LOW_POWER
   TuyaInitState init_state_ = TuyaInitState::INIT_HEARTBEAT;
   bool init_failed_{false};

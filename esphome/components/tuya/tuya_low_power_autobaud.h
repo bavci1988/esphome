@@ -1,8 +1,8 @@
 #pragma once
 
 // Finds the baud rate of a low-power Tuya MCU (9600 or 115200), testable on the host without ESPHome.
-// Each probe sends CMD01 at one rate; only a checksummed product info answer locks that rate.
-// Any other valid frame keeps the current rate and asks for the product info again once the MCU pauses.
+// Each probe sends CMD01 at one rate; only a product info answer locks that rate.
+// Any other frame keeps the current rate and asks for the product info again once the MCU pauses.
 #include <cstddef>
 #include <cstdint>
 
@@ -11,48 +11,63 @@ namespace esphome::tuya {
 class TuyaLowPowerAutoBaud {
  public:
   static constexpr uint32_t PROBE_TIMEOUT_MS = 500;
-  // A silent MCU (asleep or absent) is probed less often after the first rounds.
-  static constexpr uint32_t SLOW_PROBE_TIMEOUT_MS = 2000;
+  // After this many probes without any frame (the MCU sleeps or is absent) the scan slows down: a probe every
+  // SLOW_PROBE_TIMEOUT_MS, and the rate changes only after SLOW_RATE_PROBES of them, since a change restarts the UART.
   static constexpr uint32_t FAST_PROBE_ATTEMPTS = 20;
+  static constexpr uint32_t SLOW_PROBE_TIMEOUT_MS = 2000;
+  static constexpr uint8_t SLOW_RATE_PROBES = 150;  // 5 minutes
   // Quiet time after a frame before the product query is sent again at the same rate.
   static constexpr uint32_t MIN_PROBE_GAP_MS = 100;
+  // A rate change waits at most this long for a frame that is still coming in.
+  static constexpr uint32_t RX_GRACE_MS = 300;
   static constexpr uint32_t BAUD_SLOW = 9600;
   static constexpr uint32_t BAUD_FAST = 115200;
 
+  /// Turns the scan on; it runs from start().
+  void enable() { this->state_ = State::STATE_ENABLED; }
+
   void start(uint32_t configured_baud) {
     this->candidate_ = configured_baud == BAUD_FAST ? BAUD_FAST : BAUD_SLOW;
-    this->attempts_ = 0;
     this->silent_probes_ = 0;
-    this->searching_ = true;
+    this->rate_probes_ = 0;
+    this->state_ = State::STATE_SEARCHING;
     this->waiting_ = false;
-    this->locked_ = false;
-    this->sent_at_ms_ = 0;
+    this->rate_proven_ = false;
   }
 
-  bool searching() const { return this->searching_; }
-  bool locked() const { return this->locked_; }
-  bool waiting() const { return this->waiting_; }
+  bool enabled() const { return this->state_ != State::STATE_OFF; }
+  bool searching() const { return this->state_ == State::STATE_SEARCHING; }
+  bool locked() const { return this->state_ == State::STATE_LOCKED; }
+  /// The MCU has not sent a frame for FAST_PROBE_ATTEMPTS probes.
+  bool slow() const { return this->silent_probes_ > FAST_PROBE_ATTEMPTS; }
   uint32_t baud() const { return this->candidate_; }
-  uint32_t attempts() const { return this->attempts_; }
 
-  // Polled from the main loop. A timeout moves on to the other rate.
-  bool probe_due(uint32_t now) {
-    if (!this->searching_)
+  /// Polled from the main loop; true when a probe is due at baud(), which may have changed.
+  /// receiving: a frame is coming in, so a rate change waits up to RX_GRACE_MS for it.
+  bool probe_due(uint32_t now, bool receiving) {
+    if (this->state_ != State::STATE_SEARCHING)
       return false;
     if (!this->waiting_)
       return true;
     const uint32_t since_probe = now - this->sent_at_ms_;
     if (this->rate_proven_) {
       // Ask again at this rate once the MCU pauses, or after a full window of steady traffic.
-      if (static_cast<uint32_t>(now - this->heard_at_ms_) < MIN_PROBE_GAP_MS && since_probe < PROBE_TIMEOUT_MS)
+      if (now - this->heard_at_ms_ < MIN_PROBE_GAP_MS && since_probe < PROBE_TIMEOUT_MS)
         return false;
       this->waiting_ = false;
       return true;
     }
-    if (since_probe < this->timeout_())
+    const uint32_t timeout = this->slow() ? SLOW_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS;
+    if (since_probe < timeout)
+      return false;
+    const bool change_rate = !this->slow() || this->rate_probes_ >= SLOW_RATE_PROBES;
+    if (change_rate && receiving && since_probe < timeout + RX_GRACE_MS)
       return false;
     this->waiting_ = false;
-    this->candidate_ = this->candidate_ == BAUD_SLOW ? BAUD_FAST : BAUD_SLOW;
+    if (change_rate) {
+      this->candidate_ = this->candidate_ == BAUD_SLOW ? BAUD_FAST : BAUD_SLOW;
+      this->rate_probes_ = 0;
+    }
     return true;
   }
 
@@ -60,64 +75,45 @@ class TuyaLowPowerAutoBaud {
     this->waiting_ = true;
     this->rate_proven_ = false;
     this->sent_at_ms_ = now;
-    ++this->attempts_;
     ++this->silent_probes_;
+    if (this->rate_probes_ < SLOW_RATE_PROBES)
+      ++this->rate_probes_;
   }
 
-  // Takes a whole received frame and checks it on its own, so a bad checksum or another command never locks.
-  bool accept_frame(const uint8_t *frame, size_t frame_len, uint32_t now) {
-    if (!this->searching_ || !this->waiting_ || frame == nullptr ||
-        (!this->rate_proven_ && static_cast<uint32_t>(now - this->sent_at_ms_) >= this->timeout_()))
+  /// A whole frame with a valid checksum, received after a probe. True for the product info, which locks the rate.
+  /// Any other frame proves the rate and shows that the MCU is awake: the product query goes out again at this rate
+  /// once the MCU pauses, at the fast pace. A product info that follows in the same read still locks.
+  bool frame_received(uint8_t command, const uint8_t *payload, size_t len, uint32_t now) {
+    if (this->state_ != State::STATE_SEARCHING || !this->waiting_)
       return false;
-    // Version 0 (HC32 firmware 1.3.1) or 3 (standard Tuya MCU replies).
-    if (frame_len < 9 || frame[0] != 0x55 || frame[1] != 0xAA || (frame[2] != 0x00 && frame[2] != 0x03) ||
-        frame[3] != 0x01)
-      return false;
-    const size_t payload_len = (static_cast<size_t>(frame[4]) << 8) | frame[5];
-    if (payload_len > 512 || frame_len != payload_len + 7)
-      return false;
-    // Product information is JSON. Do not lock to an empty/stray ACK.
-    if (payload_len < 2 || frame[6] != '{' || frame[6 + payload_len - 1] != '}')
-      return false;
-    uint8_t checksum = 0;
-    for (size_t i = 0; i + 1 < frame_len; ++i)
-      checksum += frame[i];
-    if (checksum != frame[frame_len - 1])
-      return false;
-    this->searching_ = false;
-    this->waiting_ = false;
-    this->locked_ = true;
-    return true;
-  }
-
-  // Call for a valid frame that accept_frame() rejected. It proves the current rate and shows that
-  // the MCU is awake: the rate is kept and the product query goes out again once the MCU pauses.
-  // A product reply that follows in the same read is still accepted.
-  void probe_again(uint32_t now) {
-    if (!this->searching_ || !this->waiting_)
-      return;
+    if (command == 0x01) {
+      // An empty CMD01 is the module's own probe, echoed from TX to RX
+      if (len == 0)
+        return false;
+      // The product info is JSON
+      if (len >= 2 && payload[0] == '{' && payload[len - 1] == '}') {
+        this->state_ = State::STATE_LOCKED;
+        this->waiting_ = false;
+        return true;
+      }
+    }
     this->rate_proven_ = true;
     this->heard_at_ms_ = now;
-    // An awake MCU: probe at the fast pace again. attempts_ keeps counting, so a scan that never locks is still
-    // reported.
     this->silent_probes_ = 0;
+    return false;
   }
 
- private:
-  uint32_t timeout_() const {
-    return this->silent_probes_ <= FAST_PROBE_ATTEMPTS ? PROBE_TIMEOUT_MS : SLOW_PROBE_TIMEOUT_MS;
-  }
+ protected:
+  enum class State : uint8_t { STATE_OFF, STATE_ENABLED, STATE_SEARCHING, STATE_LOCKED };
 
   uint32_t candidate_{BAUD_SLOW};
   uint32_t sent_at_ms_{0};
-  uint32_t attempts_{0};
   uint32_t silent_probes_{0};  // Probes since the MCU was last heard; picks the fast or slow pace
-  uint32_t heard_at_ms_{0};    // Last valid frame that was not the product info
-  bool searching_{false};
-  // A valid frame arrived at the current rate since the last probe.
-  bool rate_proven_{false};
-  bool waiting_{false};
-  bool locked_{false};
+  uint32_t heard_at_ms_{0};    // Last frame that was not the product info
+  uint8_t rate_probes_{0};     // Probes since the last rate change
+  State state_{State::STATE_OFF};
+  bool waiting_{false};      // A probe went out and its timeout has not passed
+  bool rate_proven_{false};  // A frame arrived at the current rate since the last probe
 };
 
 }  // namespace esphome::tuya

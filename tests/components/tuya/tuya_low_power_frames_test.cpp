@@ -137,7 +137,7 @@ class TuyaLowPowerAutoBaudFrames : public TuyaLowPowerFrames {
  protected:
   void SetUp() override {
     this->uart_.set_baud_rate(9600);
-    this->tuya_.set_auto_baud(true);
+    this->tuya_.enable_auto_baud();
     TuyaLowPowerFrames::SetUp();
   }
 
@@ -324,6 +324,26 @@ TEST_F(TuyaLowPowerAutoBaudFrames, OtherFrameKeepsTheRate) {
   this->expect_probe_(200, 9600);
   // A silent MCU after that: the scan goes on at the other rate
   this->expect_probe_(700, 115200);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, SilentMcuSlowsTheScanAndWarnsOnce) {
+  this->expect_probe_(10, 9600);
+  // The module's own probe looped back from TX to RX does not keep the rate
+  this->receive_(20, {0x00, 0x01, {}});
+  uint32_t now = 510;
+  uint32_t baud = 115200;
+  for (uint32_t i = 1; i < TuyaLowPowerAutoBaud::FAST_PROBE_ATTEMPTS; ++i) {
+    this->expect_probe_(now, baud);
+    baud = baud == 9600 ? 115200 : 9600;
+    now += TuyaLowPowerAutoBaud::PROBE_TIMEOUT_MS;
+  }
+  EXPECT_FALSE(this->tuya_.status_has_warning());
+  this->expect_probe_(now, baud);
+  EXPECT_TRUE(this->tuya_.status_has_warning());
+  // From now on a probe every 2 s, at the same rate
+  this->step_(now + TuyaLowPowerAutoBaud::SLOW_PROBE_TIMEOUT_MS - 1);
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->expect_probe_(now + TuyaLowPowerAutoBaud::SLOW_PROBE_TIMEOUT_MS, baud);
 }
 
 TEST_F(TuyaLowPowerAutoBaudFrames, WritesWaitForTheRate) {
