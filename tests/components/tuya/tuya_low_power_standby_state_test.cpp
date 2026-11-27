@@ -21,9 +21,8 @@ TEST(TuyaLowPowerStandbyState, RequestNotificationAndCancel) {
   EXPECT_FALSE(s.ready_for_pm());  // The attempt that sent CMD12/01 is declined on purpose
   EXPECT_FALSE(s.cancelled());
   EXPECT_TRUE(s.ready_for_pm());
-  EXPECT_TRUE(s.notified());
   EXPECT_TRUE(s.cancelled());  // A later decline needs CMD12/00
-  EXPECT_FALSE(s.requested() || s.notified());
+  EXPECT_FALSE(s.requested() || s.ready_for_pm());
 
   EXPECT_TRUE(s.accept_request());
   s.notification_sent();

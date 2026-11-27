@@ -163,7 +163,6 @@ void TuyaUART::handle_low_power_frame_(uint8_t command, uint8_t version, const u
 }
 
 void TuyaUART::send_low_power_raw_command_(const TuyaCommand &command) {
-  this->preempt_low_power_sleep_();
   this->last_command_timestamp_ = millis();
   const auto cmd = static_cast<uint8_t>(command.cmd);
   const uint32_t now = App.get_loop_component_start_time();
@@ -333,11 +332,16 @@ void TuyaUART::process_low_power_queue_() {
       return c.cmd == TuyaCommandType::PRODUCT_QUERY;
     // With a wake line, writes wait until reports the MCU sent on its own are over; without one, a write must go
     // out while the MCU is still awake from them.
-    return !is_low_power_write(c) || (this->lp_session_.ready() && !this->lp_standby_.requested() &&
-                                      (this->mcu_wake_pin_ == nullptr || this->lp_session_.quiet(now)));
+    return !is_low_power_write(c) ||
+           (this->lp_session_.ready() && (this->mcu_wake_pin_ == nullptr || this->lp_session_.quiet(now)));
   });
   if (next == this->command_queue_.end())
     return;
+  // The MCU may sleep under its consent: the consent ends first, and the command follows the wake notice
+  if (this->lp_standby_.requested() || this->lp_cmd38_pending_) {
+    this->preempt_low_power_sleep_();
+    return;
+  }
   // A silent MCU may sleep and listens only after a wake pulse; the command goes out once the pulse is over. A
   // version-0 MCU can fall asleep right after its own answer, so for it only a fresh, unanswered pulse counts.
   const bool woken = wire_now - this->lp_mcu_woken_ms_ <= LP_MCU_SILENT_MS;

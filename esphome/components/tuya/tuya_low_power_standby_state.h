@@ -7,6 +7,8 @@ namespace esphome::tuya {
 // The version-0 sleep request (CMD38) and the version-3 sleep handshake (0x91)
 static constexpr uint8_t LP_V0_SLEEP_CMD = 0x38;
 static constexpr uint8_t LP_V3_SLEEP_CMD = 0x91;
+// No sleep for this long after a wake or a new network state: the MCU reports first
+static constexpr uint32_t LP_WAKE_GUARD_MS = 5000;
 
 /// The MCU's consent to a standby of the module, testable on the host without a platform.
 ///
@@ -15,9 +17,6 @@ static constexpr uint8_t LP_V3_SLEEP_CMD = 0x91;
 /// answer is the whole handshake.
 class TuyaLowPowerStandbyState {
  public:
-  // No sleep for this long after a wake or a new network state: the MCU reports first
-  static constexpr uint32_t WAKE_GUARD_MS = 5000;
-
   enum class ResumeAction : uint8_t {
     RESUME_ACTION_NONE,
     RESUME_ACTION_SEND_WAKE,
@@ -44,7 +43,6 @@ class TuyaLowPowerStandbyState {
   void recovered() { this->recovery_required_ = false; }
 
   bool requested() const { return this->requested_; }
-  bool notified() const { return this->notified_; }
   bool recovery_required() const { return this->recovery_required_; }
   bool needs_notification() const { return this->requested_ && !this->notified_; }
   bool ready_for_pm() const {

@@ -68,7 +68,8 @@ class MockUART : public uart::UARTComponent {
     *data = this->rx.front();
     return true;
   }
-  uart::UARTFlushResult flush() override { return uart::UARTFlushResult::UART_FLUSH_RESULT_SUCCESS; }
+  uart::UARTFlushResult flush() override { return this->flush_result; }
+  uart::UARTFlushResult flush_result{uart::UARTFlushResult::UART_FLUSH_RESULT_SUCCESS};
   void check_logger_conflict() override {}
 #if defined(USE_ESP8266) || defined(USE_ESP32) || defined(USE_LIBRETINY)
   void load_settings(bool dump_config) override {}
@@ -157,6 +158,17 @@ class TuyaLowPowerFrames : public ::testing::Test {
     return frames;
   }
 
+  // Loop passes until the module has sent count frames, for example once a wake pulse is over
+  Frames wait_for_frames_(uint32_t now, size_t count = 1) {
+    Frames sent;
+    for (int i = 0; i < 20 && sent.size() < count; i++) {
+      this->step_(now);
+      for (auto &frame : this->sent_())
+        sent.push_back(std::move(frame));
+    }
+    return sent;
+  }
+
   // Runs the network status interval (every second, in real time) until the module sends something. The host
   // scheduler takes its time from the clock and sets the loop time to now.
   Frames network_interval_(uint32_t now) {
@@ -181,7 +193,6 @@ const std::string V3_SLEEP_PRODUCT = R"({"p":"abcdefgh","v":"1.0.9","sm":2,"wk":
 
 class FakeHost final : public TuyaLowPowerHost {
  public:
-  void require_external_mcu() override { this->external_mcu = true; }
   void set_mcu_synchronized(bool synchronized) override { this->synchronized = synchronized; }
   bool ota_busy() const override { return this->ota; }
   bool standby_supported() const override { return true; }
@@ -205,7 +216,6 @@ class FakeHost final : public TuyaLowPowerHost {
   GPIOPin *wake_output{nullptr};
   bool output_created{false};
 
-  bool external_mcu{false};
   bool synchronized{false};
   bool ota{false};
   bool quiesced{true};
@@ -411,7 +421,6 @@ TEST_F(TuyaLowPowerFrames, VersionZeroCrossedNetworkStateIsSentAgain) {
 
 TEST_F(TuyaLowPowerSleep, VersionZeroGrantNotifyAndWake) {
   this->sync_version_zero_(V0_SLEEP_PRODUCT);
-  EXPECT_TRUE(this->host_.external_mcu);
   EXPECT_FALSE(this->host_.synchronized);  // Wake guard after the network state
   // Within the wake guard: busy, and granted later without a new request
   this->receive_(1000, {0x00, 0x38, {0x00}});
@@ -522,14 +531,16 @@ TEST_F(TuyaLowPowerSleep, VersionZeroWakesTheMcuForEachCommand) {
   // The wake line comes with the product info. The MCU may sleep right after its answer, so CMD02 needs a pulse
   EXPECT_TRUE(pin.level);
   EXPECT_TRUE(this->sent_().empty());
-  Frames sent;
-  for (int i = 0; i < 20 && sent.empty(); i++) {
-    this->step_(120);
-    sent = this->sent_();
-  }
-  EXPECT_EQ(sent, (Frames{{0x02, 0x04}}));
+  EXPECT_EQ(this->wait_for_frames_(120), (Frames{{0x02, 0x04}}));
   EXPECT_FALSE(pin.level);
   EXPECT_EQ(pin.pulses, 1);
+  // The MCU answered that pulse; a restart heartbeat right after it queues CMD02 again, which needs a new pulse
+  this->receive_(200, {0x00, 0x02, {}});
+  this->receive_(300, {0x00, 0x00, {0x00}});
+  EXPECT_TRUE(pin.level);
+  EXPECT_TRUE(this->sent_().empty());
+  EXPECT_EQ(this->wait_for_frames_(310), (Frames{{0x02, 0x04}}));
+  EXPECT_EQ(pin.pulses, 2);
 }
 
 TEST_F(TuyaLowPowerSleep, VersionThreeOfferRequestAndWake) {
@@ -590,14 +601,81 @@ TEST_F(TuyaLowPowerSleep, VersionThreeWakeNoticeFollowsAWakePulse) {
   this->tuya_.low_power_standby_resumed(true, true);
   EXPECT_TRUE(pin.level);
   EXPECT_TRUE(this->sent_().empty());
-  Frames sent;
-  for (int i = 0; i < 20 && sent.empty(); i++) {
-    this->step_(5410);
-    sent = this->sent_();
-  }
-  EXPECT_EQ(sent, (Frames{{0x91, 0x01, 0x01}}));
+  EXPECT_EQ(this->wait_for_frames_(5410), (Frames{{0x91, 0x01, 0x01}}));
   EXPECT_FALSE(pin.level);
   EXPECT_EQ(pin.pulses, pulses + 1);
+}
+
+TEST_F(TuyaLowPowerSleep, VersionThreeCommandFollowsTheWakeNotice) {
+  FakePin pin;
+  this->host_.wake_output = &pin;
+  this->sync_version_three_(V3_SLEEP_PRODUCT);
+  this->step_(5300);
+  EXPECT_EQ(this->sent_(), (Frames{{0x91, 0x00}}));
+  this->receive_(5400, {0x03, 0x91, {0x00, 0x01}});
+  const int pulses = pin.pulses;
+  // The MCU answered just now, but sleeps: the write waits for the pulse and the wake notice
+  this->tuya_.set_boolean_datapoint_value(1, true);
+  this->step_(5410);
+  EXPECT_TRUE(pin.level);
+  EXPECT_TRUE(this->sent_().empty());
+  EXPECT_FALSE(this->host_.standby);
+  EXPECT_EQ(this->wait_for_frames_(5420, 2), (Frames{{0x91, 0x01, 0x01}, {0x06, 0x01, 0x01, 0x00, 0x01, 0x01}}));
+  EXPECT_EQ(pin.pulses, pulses + 1);
+}
+
+TEST_F(TuyaLowPowerSleep, VersionThreeUnexpectedWakeReadsTheStateAgain) {
+  this->sync_version_three_(V3_SLEEP_PRODUCT);
+  this->step_(5300);
+  this->receive_(5400, {0x03, 0x91, {0x00, 0x01}});
+  this->sent_();
+  // A version-3 MCU has no boot heartbeat: it is told and its state is read again
+  this->tuya_.low_power_standby_resumed(false, false);
+  EXPECT_EQ(this->sent_(), (Frames{{0x91, 0x01, 0x01}}));
+  this->host_.standby = false;
+  this->step_(5500);
+  EXPECT_EQ(this->sent_(), (Frames{{0x08}}));
+  // A report alone does not end the recovery; the complete status does
+  this->receive_(5600, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x00}});
+  this->receive_(5700, {0x03, 0x91, {0x02}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x91, 0x02, 0x02}}));
+  this->step_(6200);
+  this->receive_(10500, {0x03, 0x91, {0x02}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x91, 0x02, 0x00}}));
+}
+
+TEST_F(TuyaLowPowerSleep, VersionZeroLaterDeclineTellsTheMcu) {
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  this->receive_(6000, {0x00, 0x38, {0x00}});
+  EXPECT_FALSE(this->tuya_.low_power_prepare_for_standby());
+  this->tuya_.low_power_standby_cancelled();
+  this->sent_();
+  // The platform declines again after the intended first decline: the MCU learns that the module stays awake
+  this->tuya_.low_power_standby_cancelled();
+  EXPECT_EQ(this->sent_(), (Frames{{0x12, 0x00}}));
+  EXPECT_FALSE(this->host_.standby);
+}
+
+TEST_F(TuyaLowPowerSleep, VersionThreeConsentWhileBlockedWakesTheMcu) {
+  this->sync_version_three_(V3_SLEEP_PRODUCT);
+  this->step_(5300);
+  EXPECT_EQ(this->sent_(), (Frames{{0x91, 0x00}}));
+  // An update started after the offer: the MCU already sleeps, so it is told that the module stays awake
+  this->host_.ota = true;
+  this->receive_(5400, {0x03, 0x91, {0x00, 0x01}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x91, 0x01, 0x01}}));
+  EXPECT_FALSE(this->host_.standby);
+}
+
+TEST_F(TuyaLowPowerSleep, FlushFailureBlocksSleep) {
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  this->uart_.flush_result = uart::UARTFlushResult::UART_FLUSH_RESULT_TIMEOUT;
+  this->receive_(6000, {0x00, 0x38, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x00}}));
+  EXPECT_FALSE(this->host_.standby);  // The grant may not have left the UART
+  this->uart_.flush_result = uart::UARTFlushResult::UART_FLUSH_RESULT_SUCCESS;
+  this->receive_(12000, {0x00, 0x38, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x01}}));
 }
 
 }  // namespace esphome::tuya::testing

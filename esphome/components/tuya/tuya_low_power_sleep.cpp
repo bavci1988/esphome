@@ -31,20 +31,17 @@ static constexpr uint32_t LP_V3_SLEEP_IDLE_MS = 5000;
 static constexpr uint32_t LP_V3_OFFER_TIMEOUT_MS = 1000;
 
 void TuyaUART::setup_low_power_sleep_() {
-  // Not nullptr, which means "offers run": the first check logs its outcome either way
-  this->lp_v3_sleep_blocked_ = LOG_STR("not checked yet");
+  // Not nullptr, which means "allowed": the first check logs its outcome either way
+  this->lp_sleep_blocked_ = LOG_STR("not checked yet");
   // No cooldown and no pause between deferred grants at the start
   const uint32_t now = App.get_loop_component_start_time();
   this->lp_cmd38_cooldown_ms_ = now - LP_SLEEP_COOLDOWN_MS;
   this->lp_cmd38_retry_ms_ = now - LP_DEFERRED_SLEEP_RETRY_MS;
-  if (this->lp_host_ == nullptr)
-    return;
-  if (this->mcu_wake_pin_ == nullptr) {
+  if (this->lp_host_ != nullptr && this->mcu_wake_pin_ == nullptr) {
     // Learned from an earlier product info: a sleeping MCU answers CMD01 only after a wake pulse
     this->mcu_wake_pin_ = this->lp_host_->mcu_wake_output();
     this->lp_mcu_wake_from_host_ = this->mcu_wake_pin_ != nullptr;
   }
-  this->lp_host_->require_external_mcu();
 }
 
 void TuyaUART::poll_low_power_sleep_() {
@@ -52,8 +49,7 @@ void TuyaUART::poll_low_power_sleep_() {
   this->poll_low_power_deferred_sleep_();
   // Any new work ends the consent before the platform has entered standby
   if (this->lp_standby_.requested() &&
-      (!this->lp_host_->standby_requested() || this->low_power_standby_blocker_() != nullptr ||
-       !this->low_power_ready_for_sleep_()))
+      (!this->lp_host_->standby_requested() || this->low_power_sleep_blocker_() != nullptr))
     this->cancel_low_power_standby_();
   this->poll_low_power_v3_sleep_();
   this->update_low_power_sleep_lock_();
@@ -79,11 +75,9 @@ void TuyaUART::on_low_power_frame_(uint8_t command, const uint8_t *data, size_t 
     if (this->lp_host_ != nullptr)
       this->lp_host_->request_standby(false);
   }
-  if (command == LP_V0_SLEEP_CMD)
-    return;
-  this->lp_cmd38_deferred_ = false;  // The MCU is active again and asks for sleep itself once it is done
-  if (command != LP_V3_SLEEP_CMD && this->lp_standby_.requested())
-    this->cancel_low_power_standby_();
+  // The MCU is active again and asks for sleep itself once it is done
+  if (command != LP_V0_SLEEP_CMD)
+    this->lp_cmd38_deferred_ = false;
 }
 
 // The MCU UART failed: no frame can be sent, so the consent ends without a notice.
@@ -126,24 +120,25 @@ void TuyaUART::configure_low_power_wake_lines_() {
   this->mcu_wake_pin_ = this->lp_host_->mcu_wake_output();
   if (this->mcu_wake_pin_ != nullptr) {
     this->lp_mcu_wake_from_host_ = true;
-    this->mcu_wake_pin_->setup();
-    this->mcu_wake_pin_->digital_write(false);
+    setup_output_pin(this->mcu_wake_pin_, false);
   }
 }
 
-bool TuyaUART::low_power_ready_for_sleep_(bool in_frame_handler) const {
-  return this->low_power_sleep_blocker_(in_frame_handler) == nullptr;
+// The first condition of the platform or the MCU link that keeps the module awake, nullptr when none does.
+const LogString *TuyaUART::low_power_sleep_blocker_(bool in_frame_handler) const {
+  const LogString *blocker = this->low_power_standby_blocker_();
+  return blocker != nullptr ? blocker : this->low_power_link_blocker_(in_frame_handler);
 }
 
 // The first condition of the MCU link that keeps the module awake, nullptr when none does.
-const LogString *TuyaUART::low_power_sleep_blocker_(bool in_frame_handler) const {
+const LogString *TuyaUART::low_power_link_blocker_(bool in_frame_handler) const {
   if (!this->lp_session_.ready())
     return LOG_STR("MCU state not synchronized");
   if (!this->lp_wire_.idle())
     return LOG_STR("command waiting for its answer");
   if (this->lp_product_retry_active_)
     return LOG_STR("product query retry");
-  if (App.get_loop_component_start_time() - this->lp_wake_guard_ms_ < TuyaLowPowerStandbyState::WAKE_GUARD_MS)
+  if (App.get_loop_component_start_time() - this->lp_wake_guard_ms_ < LP_WAKE_GUARD_MS)
     return LOG_STR("wake guard");
   if (!this->parent_->is_connected())
     return LOG_STR("UART error");
@@ -180,9 +175,31 @@ const LogString *TuyaUART::low_power_standby_blocker_() const {
   return nullptr;
 }
 
+// Whether the frames sent so far have left the UART; a platform that cannot tell assumes they have.
+bool TuyaUART::flush_low_power_() {
+  const auto result = this->flush();
+  return result == uart::UARTFlushResult::UART_FLUSH_RESULT_SUCCESS ||
+         result == uart::UARTFlushResult::UART_FLUSH_RESULT_ASSUMED_SUCCESS;
+}
+
 void TuyaUART::update_low_power_sleep_lock_() {
   if (this->lp_host_ != nullptr)
-    this->lp_host_->set_mcu_synchronized(this->low_power_ready_for_sleep_());
+    this->lp_host_->set_mcu_synchronized(this->low_power_link_blocker_() == nullptr);
+}
+
+// Logs why sleep is refused, or that it is allowed again, once per change. Without a host only at VERBOSE.
+void TuyaUART::log_low_power_sleep_blocker_(const LogString *blocker) {
+  if (blocker == this->lp_sleep_blocked_)
+    return;
+  this->lp_sleep_blocked_ = blocker;
+  if (blocker == nullptr) {
+    ESP_LOGD(LP_TAG, "Sleep allowed");
+  } else if (this->lp_host_ == nullptr) {
+    ESP_LOGV(LP_TAG, "Sleep blocked: %s", LOG_STR_ARG(blocker));
+  } else {
+    ESP_LOGD(LP_TAG, "Sleep blocked: %s (platform blockers 0x%04X)", LOG_STR_ARG(blocker),
+             static_cast<unsigned>(this->lp_host_->standby_blockers()));
+  }
 }
 
 // A frame may not have left the UART: the MCU's sleep state is unknown until its full status is read again,
@@ -198,12 +215,6 @@ void TuyaUART::handle_low_power_sleep_request_(const uint8_t *data, size_t len) 
   if (len != 1 || data[0] != 0)
     return;
   const uint32_t now = App.get_loop_component_start_time();
-  if (this->lp_cmd38_pending_) {
-    // A repeated request while the network services stop: one busy answer, no second grant
-    this->cancel_low_power_preflight_(true);
-    this->lp_cmd38_cooldown_ms_ = now;
-    return;
-  }
   if (!this->lp_v3_) {
     // A version-0 MCU sleeps right after asking, ignores a busy answer and asks again only after its next
     // activity: a request that cannot be granted now is granted later. A network state that crossed the
@@ -216,22 +227,22 @@ void TuyaUART::handle_low_power_sleep_request_(const uint8_t *data, size_t len) 
       this->lp_network_status_ = 0xFF;
     }
   }
-  // A request during a consent ends it
-  if (this->lp_standby_.requested())
-    this->cancel_low_power_standby_();
+  // The frame's first byte already ended a consent or a preflight; just after a preflight it is busy
   if (now - this->lp_cmd38_cooldown_ms_ < LP_SLEEP_COOLDOWN_MS) {
     this->send_low_power_direct_(LP_V0_SLEEP_CMD, {0x00, LP_V0_BUSY});
     return;
   }
-  const uint8_t flags = this->grant_low_power_sleep_();
+  const uint8_t flags = this->grant_low_power_sleep_(true);
   if (flags != 0)
     this->send_low_power_direct_(LP_V0_SLEEP_CMD, {0x00, flags});
 }
 
 // Grants a version-0 sleep request, or starts stopping the network services for it (0); else the busy flags.
-uint8_t TuyaUART::grant_low_power_sleep_() {
+uint8_t TuyaUART::grant_low_power_sleep_(bool in_frame_handler) {
   auto *host = this->lp_host_;
-  if (this->low_power_standby_blocker_() != nullptr || !this->low_power_ready_for_sleep_(true))
+  const LogString *blocker = this->low_power_sleep_blocker_(in_frame_handler);
+  this->log_low_power_sleep_blocker_(blocker);
+  if (blocker != nullptr)
     return host != nullptr && host->ota_busy() ? LP_V0_BUSY_UPGRADE : LP_V0_BUSY;
   if (!host->standby_services_quiesced()) {
     // The MCU learns of the grant only once every network service has stopped
@@ -253,7 +264,7 @@ void TuyaUART::send_low_power_consent_(uint8_t command, uint8_t subcommand) {
   }
   this->lp_cmd38_deferred_ = false;
   this->send_low_power_direct_(command, {subcommand, 0x00});
-  if (this->flush() == uart::UARTFlushResult::UART_FLUSH_RESULT_SUCCESS) {
+  if (this->flush_low_power_()) {
     this->lp_host_->request_standby(true);
   } else {
     this->fail_low_power_transport_(LOG_STR("MCU UART flush failed"));
@@ -265,8 +276,11 @@ void TuyaUART::poll_low_power_sleep_preflight_() {
   if (!this->lp_cmd38_pending_)
     return;
   const uint32_t now = App.get_loop_component_start_time();
-  if (!this->lp_host_->preflight_requested() || now - this->lp_cmd38_preflight_ms_ >= LP_PREFLIGHT_TIMEOUT_MS ||
-      this->low_power_standby_blocker_() != nullptr || !this->low_power_ready_for_sleep_()) {
+  const bool timed_out = now - this->lp_cmd38_preflight_ms_ >= LP_PREFLIGHT_TIMEOUT_MS;
+  if (timed_out || !this->lp_host_->preflight_requested() || this->low_power_sleep_blocker_() != nullptr) {
+    if (timed_out) {
+      ESP_LOGD(LP_TAG, "Network services did not stop in time; sleep request answered busy");
+    }
     this->cancel_low_power_preflight_(true);
     this->lp_cmd38_cooldown_ms_ = now;
     return;
@@ -293,7 +307,7 @@ void TuyaUART::poll_low_power_deferred_sleep_() {
   const uint32_t now = App.get_loop_component_start_time();
   if (!this->lp_cmd38_deferred_ || this->lp_cmd38_pending_ || this->lp_standby_.requested() ||
       now - this->lp_cmd38_cooldown_ms_ < LP_SLEEP_COOLDOWN_MS ||
-      now - this->lp_cmd38_retry_ms_ < LP_DEFERRED_SLEEP_RETRY_MS || this->grant_low_power_sleep_() != 0)
+      now - this->lp_cmd38_retry_ms_ < LP_DEFERRED_SLEEP_RETRY_MS || this->grant_low_power_sleep_(false) != 0)
     return;
   // Stopping the network services may fail (an open connection, for example): the next attempt waits
   if (this->lp_cmd38_pending_)
@@ -332,7 +346,7 @@ void TuyaUART::send_low_power_awake_frame_() {
     } else {
       this->send_low_power_direct_(LP_V0_SLEEP_NOTICE_CMD, {0x00});
     }
-    if (this->flush() != uart::UARTFlushResult::UART_FLUSH_RESULT_SUCCESS)
+    if (!this->flush_low_power_())
       this->fail_low_power_transport_(LOG_STR("MCU UART flush failed"));
   }
   this->lp_wake_guard_ms_ = App.get_loop_component_start_time();
@@ -340,15 +354,16 @@ void TuyaUART::send_low_power_awake_frame_() {
 }
 
 bool TuyaUART::low_power_prepare_for_standby() {
-  if (!this->lp_standby_.requested() || this->low_power_standby_blocker_() != nullptr ||
-      !this->low_power_ready_for_sleep_())
+  if (!this->lp_standby_.requested() || this->low_power_sleep_blocker_() != nullptr)
     return false;
   if (this->lp_standby_.needs_notification()) {
     // CMD12/01 goes out first; this attempt is declined, so the UART drains before the next one
-    if (this->flush() != uart::UARTFlushResult::UART_FLUSH_RESULT_SUCCESS)
+    if (!this->flush_low_power_()) {
+      ESP_LOGD(LP_TAG, "MCU UART flush failed before CMD12/01; standby declined");
       return false;
+    }
     this->send_low_power_direct_(LP_V0_SLEEP_NOTICE_CMD, {0x01});
-    if (this->flush() != uart::UARTFlushResult::UART_FLUSH_RESULT_SUCCESS) {
+    if (!this->flush_low_power_()) {
       this->fail_low_power_transport_(LOG_STR("MCU UART flush failed"));
     } else {
       this->lp_standby_.notification_sent();
@@ -356,7 +371,7 @@ bool TuyaUART::low_power_prepare_for_standby() {
     this->update_low_power_sleep_lock_();
     return false;
   }
-  return this->lp_standby_.ready_for_pm() && this->flush() == uart::UARTFlushResult::UART_FLUSH_RESULT_SUCCESS;
+  return this->lp_standby_.ready_for_pm() && this->flush_low_power_();
 }
 
 void TuyaUART::low_power_standby_cancelled() {
@@ -401,21 +416,13 @@ void TuyaUART::poll_low_power_v3_sleep_() {
   const LogString *blocked = this->low_power_standby_blocker_();
   if (blocked == nullptr) {
     // The usual short pause after a wake: not worth a DEBUG line
-    const LogString *link_busy = this->low_power_sleep_blocker_();
+    const LogString *link_busy = this->low_power_link_blocker_();
     if (link_busy != nullptr) {
       ESP_LOGV(LP_TAG, "No sleep offer: MCU link not idle (%s)", LOG_STR_ARG(link_busy));
       return;
     }
   }
-  if (blocked != this->lp_v3_sleep_blocked_) {
-    this->lp_v3_sleep_blocked_ = blocked;
-    if (blocked != nullptr) {
-      ESP_LOGD(LP_TAG, "No sleep offer: %s (blockers 0x%04X)", LOG_STR_ARG(blocked),
-               static_cast<unsigned>(this->lp_host_ != nullptr ? this->lp_host_->standby_blockers() : 0));
-    } else {
-      ESP_LOGD(LP_TAG, "Sleep offers to the MCU start");
-    }
-  }
+  this->log_low_power_sleep_blocker_(blocked);
   if (blocked != nullptr)
     return;
   ESP_LOGV(LP_TAG, "Offering sleep to the MCU");
@@ -433,16 +440,11 @@ void TuyaUART::handle_low_power_v3_sleep_(const uint8_t *data, size_t len) {
         return;
       this->lp_v3_offer_pending_ = false;
       this->lp_v3_idle_since_ms_ = App.get_loop_component_start_time();
-      if (data[1] != this->lp_v3_last_answer_) {
-        this->lp_v3_last_answer_ = data[1];
-        if (data[1] != 0x01) {
-          ESP_LOGD(LP_TAG, "MCU declines sleep (answer %u)", data[1]);
-        }
-      }
-      if (data[1] != 0x01)
+      if (data[1] != 0x01) {
+        ESP_LOGV(LP_TAG, "MCU declines sleep (answer %u)", data[1]);
         return;
-      if (this->low_power_standby_blocker_() != nullptr || !this->low_power_ready_for_sleep_(true) ||
-          !this->lp_standby_.accept_offer()) {
+      }
+      if (this->low_power_sleep_blocker_(true) != nullptr || !this->lp_standby_.accept_offer()) {
         // The MCU already sleeps and expects the module to sleep too
         this->send_low_power_awake_notification_();
         return;
@@ -453,15 +455,12 @@ void TuyaUART::handle_low_power_v3_sleep_(const uint8_t *data, size_t len) {
       return;
     }
     case LP_V3_SLEEP_REQUEST: {  // The MCU asks to sleep; 00 grants it
-      if (this->lp_standby_.requested()) {
-        this->send_low_power_direct_(LP_V3_SLEEP_CMD, {LP_V3_SLEEP_REQUEST, 0x00});
-        return;
-      }
+      const LogString *blocker = this->low_power_sleep_blocker_(true);
+      this->log_low_power_sleep_blocker_(blocker);
       uint8_t flags = 0;
       if (this->lp_host_ != nullptr && this->lp_host_->ota_busy()) {
         flags = LP_V3_BUSY_UPGRADE;
-      } else if (this->low_power_standby_blocker_() != nullptr || !this->low_power_ready_for_sleep_(true) ||
-                 !this->lp_standby_.accept_offer()) {
+      } else if (blocker != nullptr || !this->lp_standby_.accept_offer()) {
         flags = LP_V3_BUSY_NETWORK;
       }
       if (flags != 0) {
