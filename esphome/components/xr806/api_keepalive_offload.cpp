@@ -355,8 +355,7 @@ void keepalive_offload_wait_for_driver() {
   last_moment_wait_ms = 0;
   if (wlan_unusable())
     return;
-  // Logged by arm(): a line written here could still be leaving the log UART at the check that follows in the
-  // standby controller, and that check cancels the attempt.
+  // Logged by disarm() after the wake: a line written here would be cut off by the suspend.
   while (last_moment_wait_ms < MAX_WAIT_MS && wlan_driver_stay_awake()) {
     delay(STEP_MS);
     last_moment_wait_ms += STEP_MS;
@@ -441,12 +440,10 @@ void XR806APIKeepaliveOffload::arm(uint32_t wake_after_ms) {
   }
   this->client_ = client;
   this->armed_ms_ = millis();
-  if (this->stay_awake_waited_ms_ != 0 || last_moment_wait_ms != 0) {
+  if (this->stay_awake_waited_ms_ != 0) {
     ESP_LOGD(
-        TAG, "Standby waited %u ms for the WLAN driver's stay-awake timer%s, %u ms at the last moment",
-        this->stay_awake_waited_ms_,
-        this->stay_awake_waited_ms_ >= STAY_AWAKE_WAIT_MS ? LOG_STR_LITERAL(" and went ahead") : LOG_STR_LITERAL(""),
-        last_moment_wait_ms);
+        TAG, "Standby waited %u ms for the WLAN driver's stay-awake timer%s", this->stay_awake_waited_ms_,
+        this->stay_awake_waited_ms_ >= STAY_AWAKE_WAIT_MS ? LOG_STR_LITERAL(" and went ahead") : LOG_STR_LITERAL(""));
   }
   this->wake_frames_ =
       static_cast<uint8_t>(std::min<uint32_t>(wake_frames, this->frame_count_ > 1 ? this->frame_count_ - 1 : 1));
@@ -473,6 +470,10 @@ void XR806APIKeepaliveOffload::arm(uint32_t wake_after_ms) {
 }
 
 void XR806APIKeepaliveOffload::disarm(const XR806StandbyResume *event) {
+  if (last_moment_wait_ms != 0) {
+    ESP_LOGD(TAG, "The suspend waited %u ms for the WLAN driver's stay-awake timer", last_moment_wait_ms);
+    last_moment_wait_ms = 0;
+  }
   this->stay_awake_waited_ms_ = 0;
   armed_instance = nullptr;
   if (this->client_ == nullptr)

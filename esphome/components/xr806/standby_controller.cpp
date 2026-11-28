@@ -303,12 +303,6 @@ void XR806StandbyController::attempt_standby_() {
     }
   }
 
-#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
-  // A suspend that the WLAN driver refuses costs seconds awake. Waiting here does not cancel the attempt: a
-  // cancelled one withdraws the MCU's sleep request, and the module then stays awake until the MCU asks again.
-  // Activity during the wait is caught by the check below.
-  keepalive_offload_wait_for_driver();
-#endif
   // If a client sent UART bytes or changed any PM vote while preparing,
   // give the buses another full quiet interval, rather than racing PM entry.
   if (before_clients != p.generation() || !p.standby_requested()) {
@@ -419,6 +413,11 @@ void XR806StandbyController::attempt_standby_() {
 
 #ifdef USE_XR806_WLAN_SLEEP_DIAG
   wlan_sleep_diag::before_standby();
+#endif
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+  // A suspend that the WLAN driver refuses costs seconds awake. The wait is the last step before the suspend:
+  // handing the connection to the firmware above takes long enough for the driver's timer to start again.
+  keepalive_offload_wait_for_driver();
 #endif
   HAL_Wakeup_SetEvent(0);
   pm_called = true;
