@@ -81,8 +81,8 @@ TEST(XR806StandbySim, DISABLED_VoteChangeDuringThePreparation) {
   EXPECT_EQ(result.cancelled_after_notice, 0u);
 }
 
-// The log UART has not sent its last byte in time: the controller's wait for the log UART.
-TEST(XR806StandbySim, DISABLED_LogUartBusyAtTheCommit) {
+// The log UART needs longer than a full FIFO: the controller waits for it instead of cancelling the attempt.
+TEST(XR806StandbySim, LogUartBusyAtTheCommit) {
   StandbySimConfig config;
   config.log_uart_busy_permille = 500;
   const auto result = run("log UART busy at the commit", config);

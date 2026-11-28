@@ -66,12 +66,12 @@ static constexpr uint32_t MIN_TIMER_MS = 50;
 static constexpr uint32_t LOG_UART_QUEUED_BYTES_MAX = 129;
 
 /// Waits until the log UART has sent every byte, including the shift register. False if it is still sending
-/// after the time those bytes need at the configured baud rate.
-static bool drain_log_uart() {
+/// after the time that `bytes` need at the configured baud rate.
+static bool drain_log_uart(uint32_t bytes = LOG_UART_QUEUED_BYTES_MAX) {
   if (logger::global_logger == nullptr || logger::global_logger->get_baud_rate() == 0)
     return true;
   const uint32_t baud = logger::global_logger->get_baud_rate();
-  const uint32_t timeout_ms = LOG_UART_QUEUED_BYTES_MAX * 10 * 1000 / baud + 2;
+  const uint32_t timeout_ms = bytes * 10 * 1000 / baud + 2;
   UART_T *uart = HAL_UART_GetInstance(UART2_ID);
   const uint32_t start = millis();
   while ((uart->LINE_STATUS & UART_TX_EMPTY_BIT) == 0) {
@@ -319,8 +319,9 @@ void XR806StandbyController::attempt_standby_() {
   }
 #ifdef USE_LOGGER
   // Before the wake sources are armed, so a log UART that is still sending postpones the attempt
-  // instead of counting as a failed one.
-  if (!drain_log_uart()) {
+  // instead of counting as a failed one. Postponing cancels the attempt, and after a cancelled attempt the
+  // module can stay awake until the MCU speaks again, so this waits several times what a full FIFO needs.
+  if (!drain_log_uart(4 * LOG_UART_QUEUED_BYTES_MAX)) {
     this->cancel_prepared_(prepared);
     this->state_.postpone();
     this->busy_ = false;

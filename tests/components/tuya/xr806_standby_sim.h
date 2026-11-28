@@ -47,6 +47,7 @@ struct StandbySimConfig {
   // Faults at the commit of a standby attempt, in parts per thousand of the attempts: the log UART still sending,
   // and a service that changes its vote while the attempt is prepared.
   uint32_t log_uart_busy_permille{0};
+  uint32_t log_uart_busy_ms{30};  // how long the log UART then keeps sending
   uint32_t vote_change_permille{0};
 
   // Keep the last events for the report of a violation

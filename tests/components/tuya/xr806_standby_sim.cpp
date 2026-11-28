@@ -130,7 +130,7 @@ class World {
   void set_hw_timer(uint32_t ms) { this->hw_timer_ms_ = ms; }
   void clear_hw_timer() { this->hw_timer_ms_ = 0; }
   uint32_t wake_event() const { return this->wake_event_; }
-  bool log_uart_busy() const { return this->log_uart_busy_; }
+  bool log_uart_busy() const { return this->now() < this->log_uart_busy_until_ms_; }
   GPIO_InitParam &gpio(uint32_t pin) { return this->gpio_[pin % 64]; }
 
   // Home Assistant
@@ -182,7 +182,7 @@ class World {
   uint32_t wake_event_{0};
   uint32_t wakes_{0};
   logger::Logger *previous_logger_{nullptr};
-  bool log_uart_busy_{false};  // from the fault until the attempt is cancelled
+  uint64_t log_uart_busy_until_ms_{0};
   GPIO_InitParam gpio_[64]{};
 
   // Network
@@ -398,11 +398,11 @@ class ServicesOwner final : public xr806::XR806StandbyParticipant {
     }
     if (world->chance(world->config.log_uart_busy_permille)) {
       world->note("fault: the log UART is still sending at the commit");
-      world->log_uart_busy_ = true;
+      world->log_uart_busy_until_ms_ = world->now() + world->config.log_uart_busy_ms;
     }
     return !world->web_busy();
   }
-  void standby_cancelled() override { world->log_uart_busy_ = false; }
+  void standby_cancelled() override {}
   void standby_resumed(const xr806::XR806StandbyResume & /*event*/) override {}
 };
 
@@ -925,8 +925,10 @@ int clock_gettime(clockid_t id, struct timespec *ts) noexcept {
   if (id != CLOCK_MONOTONIC)
     return static_cast<int>(syscall(SYS_clock_gettime, id, ts));
   if (sim_active && world != nullptr && world->log_uart_busy()) {
-    // The controller waits for the log UART in a loop that only reads the clock, so the clock has to move there
+    // The controller waits for the log UART in a loop that only reads the clock and the status register, so
+    // both have to move there
     sim_ns += 1000000;
+    log_uart.LINE_STATUS = world->log_uart_busy() ? 0 : UART_TX_EMPTY_BIT;
   }
   const int64_t ns = sim_active ? sim_ns : real_monotonic_ns() + clock_offset_ns;
   ts->tv_sec = ns / 1000000000LL;
