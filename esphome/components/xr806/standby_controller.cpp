@@ -24,6 +24,13 @@
 
 #include <xr806_pm.h>
 
+extern "C" {
+// The PM declarations depend on the SDK configuration.
+#include "xr_config.h"
+#include "pm/pm.h"
+#include "sys/xr_debug.h"
+}
+
 #ifdef USE_LOGGER
 #include "esphome/components/logger/logger.h"
 #endif
@@ -97,6 +104,8 @@ void XR806StandbyController::setup() {
     return;
   }
   active_controller = this;
+  // The SDK's power management prints several lines on every standby; keep only its warnings and errors.
+  pm_set_debug_mask(ROM_WRN_MASK | ROM_ERR_MASK | ROM_ABORT_MASK);
   auto &p = lowpower_policy();
   p.request_standby(false);
   p.set_scheduler_idle(false);

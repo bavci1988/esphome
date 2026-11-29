@@ -22,6 +22,7 @@ from esphome.const import (
     CONF_UART_ID,
 )
 from esphome.core import CORE, ID
+from esphome.cpp_helpers import register_component_source
 from esphome.types import ConfigType
 
 CONF_WLAN = "wlan"
@@ -439,6 +440,15 @@ def _final_validate_standby_reachable(config: ConfigType) -> None:
 FINAL_VALIDATE_SCHEMA = _final_validate_options
 
 
+async def _register_component(var: cg.MockObj, config: ConfigType) -> None:
+    """Register a component of this platform, logged under the name "xr806".
+
+    Core names a component after the module that registers it, which would be "xr806.schema" here.
+    """
+    await cg.register_component(var, config)
+    cg.add(var.set_component_source_(register_component_source("xr806")))
+
+
 async def _tuya_low_power_host(host_id: ID, tuya_config: ConfigType) -> None:
     """Connect a Tuya hub running protocol low_power to XR806 power management."""
     tuya = await cg.get_variable(tuya_config[CONF_ID])
@@ -447,13 +457,13 @@ async def _tuya_low_power_host(host_id: ID, tuya_config: ConfigType) -> None:
         cg.RawStatement('#include "esphome/components/xr806/tuya_low_power_host.h"')
     )
     host = cg.new_Pvariable(host_id, tuya, uart)
-    await cg.register_component(host, {})
+    await _register_component(host, {})
 
 
 async def _participant(header: str, var_id: ID, *args: object) -> cg.MockObj:
     cg.add_global(cg.RawStatement(f'#include "esphome/components/xr806/{header}"'))
     var = cg.new_Pvariable(var_id, *args)
-    await cg.register_component(var, {})
+    await _register_component(var, {})
     return var
 
 
@@ -491,7 +501,7 @@ async def _standby_to_code(config: ConfigType) -> None:
     cg.add(controller.set_external_sync_required(cfg[CONF_REQUIRE_EXTERNAL_SYNC]))
     cg.add(controller.set_require_uart_participant("uart" in CORE.config))
     cg.add(controller.set_stay_connected(config[CONF_WLAN][CONF_STAY_CONNECTED]))
-    await cg.register_component(controller, cfg)
+    await _register_component(controller, cfg)
 
     if uart_configs := CORE.config.get("uart"):
         cg.add_define("USE_XR806_UART_STANDBY")
