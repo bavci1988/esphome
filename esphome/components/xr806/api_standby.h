@@ -7,6 +7,10 @@
 #include "esphome/core/component.h"
 #include "standby_controller.h"
 
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+#include "api_keepalive_offload.h"
+#endif
+
 namespace esphome::xr806 {
 
 /// Standby owner of the Native API, using only the public APIServer interface.
@@ -28,10 +32,20 @@ class XR806APIStandby final : public Component, public XR806StandbyParticipant {
   uint32_t owned_services() const override { return XR806LowPowerPolicy::API_BUSY; }
   bool prepare_for_standby() override;
   void standby_cancelled() override;
-  void standby_resumed(const XR806StandbyResume & /*event*/) override { this->standby_cancelled(); }
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+  void standby_committing() override;
+#endif
+  void standby_resumed(const XR806StandbyResume &event) override;
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+  /// While the CPU sleeps, the changed WLAN firmware sends pre-encrypted PingResponse frames.
+  void set_keepalive_offload(uint8_t period_s, bool host_sleep) { this->offload_.configure(period_s, host_sleep); }
+#endif
 
  protected:
   bool clients_idle_() const;
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+  XR806APIKeepaliveOffload offload_;
+#endif
 
   bool shutting_down_{false};
 };

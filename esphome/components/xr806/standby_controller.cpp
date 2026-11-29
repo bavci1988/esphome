@@ -7,10 +7,17 @@
 
 #include "standby_controller.h"
 #include "lowpower_policy.h"
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+#include "api_keepalive_offload.h"
+#include "wlan_fw_swap.h"
+#include "wlan_mib.h"
+#include "wlan_power.h"
+#endif
 
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#include "esphome/core/preferences.h"
 
 #include <xr806_pm.h>
 
@@ -37,13 +44,12 @@ static constexpr uint32_t MIN_TIMER_MS = 50;
 static constexpr uint32_t LOG_UART_QUEUED_BYTES_MAX = 129;
 
 /// Waits until the log UART has sent every byte. False if it is still sending after the time
-/// those bytes need at the configured baud rate.
-static bool drain_log_uart() {
+/// that `bytes` need at the configured baud rate.
+static bool drain_log_uart(uint32_t bytes = LOG_UART_QUEUED_BYTES_MAX) {
   if (logger::global_logger == nullptr || logger::global_logger->get_baud_rate() == 0)
     return true;
   const uint32_t baud = logger::global_logger->get_baud_rate();
-  return xr806_uart_wait_tx_done(logger::global_logger->get_uart() - 1,
-                                 LOG_UART_QUEUED_BYTES_MAX * 10 * 1000 / baud + 2);
+  return xr806_uart_wait_tx_done(logger::global_logger->get_uart() - 1, bytes * 10 * 1000 / baud + 2);
 }
 #endif
 
@@ -213,12 +219,27 @@ bool XR806StandbyController::wake_input_active_() const {
 // Runs with the wake sources armed, right before PM entry. The lock-free policy fence rejects
 // any activity or vote change during the final admission; the PM wakelocks still guard the
 // physical producers.
-bool XR806StandbyController::commit_(void * /*arg*/) {
+bool XR806StandbyController::commit_(void *arg) {
   auto &p = lowpower_policy();
   p.set_wake_source_ready(true);
   p.set_scheduler_idle(true);
   const uint32_t epoch = p.generation();
-  return p.begin_commit(epoch) && p.commit_valid(epoch);
+  if (!p.begin_commit(epoch) || !p.commit_valid(epoch))
+    return false;
+  // Nothing can refuse standby from here on.
+  auto *self = static_cast<XR806StandbyController *>(arg);
+  for (size_t i = 0; i < self->participant_count_; ++i)
+    self->participants_[i]->standby_committing();
+#ifdef USE_LOGGER
+  // A participant may have logged above; give that line time to leave the UART.
+  (void) drain_log_uart();
+#endif
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+  // A suspend that the WLAN driver refuses costs seconds awake. The wait is the last step before the suspend:
+  // handing the connection to the firmware above takes long enough for the driver's timer to start again.
+  keepalive_offload_wait_for_driver();
+#endif
+  return true;
 }
 
 void XR806StandbyController::attempt_standby_() {
@@ -249,8 +270,9 @@ void XR806StandbyController::attempt_standby_() {
   ready = ready && before_clients == p.generation() && p.standby_requested();
 #ifdef USE_LOGGER
   // Before the wake sources are armed, so a log UART that is still sending postpones the attempt
-  // instead of counting as a failed one.
-  ready = ready && drain_log_uart();
+  // instead of counting as a failed one. Postponing cancels the attempt, and after a cancelled attempt the
+  // module can stay awake until the MCU speaks again, so this waits several times what a full FIFO needs.
+  ready = ready && drain_log_uart(4 * LOG_UART_QUEUED_BYTES_MAX);
 #endif
   if (!ready) {
     this->cancel_prepared_(prepared);
@@ -272,7 +294,7 @@ void XR806StandbyController::attempt_standby_() {
       .wake_pin = this->has_wake_pin_ ? static_cast<int8_t>(this->wake_pin_) : static_cast<int8_t>(-1),
       .wake_falling = this->wake_falling_,
       .commit = &XR806StandbyController::commit_,
-      .arg = nullptr,
+      .arg = this,
   };
   xr806_standby_result_t result;
   {
@@ -284,6 +306,26 @@ void XR806StandbyController::attempt_standby_() {
   p.set_scheduler_idle(false);
   p.set_wake_source_ready(false);
   p.request_standby(false);
+
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+  if (result.status == XR806_STANDBY_ENTERED && wlan_driver_failed()) {
+    // The WLAN core hung during standby ("Device cannot wakeup"). The driver's own recovery does not bring it back,
+    // and the next request to the driver faults the CPU while the domain is down. Bring the power domain back
+    // first, then restart the core with its firmware; if that is not possible, restart the device.
+    const uint8_t revived = wlan_power::revive_domain();
+    ESP_LOGE(TAG, "The WLAN core stopped answering during standby; its power domain %s",
+             revived == 0   ? LOG_STR_LITERAL("was up")
+             : revived == 1 ? LOG_STR_LITERAL("came up on the wake request")
+             : revived == 2 ? LOG_STR_LITERAL("came up after a reset")
+                            : LOG_STR_LITERAL("stays down"));
+    if (revived == 3 || !wlan_fw_recover_after_hang()) {
+      ESP_LOGE(TAG, "Restarting");
+      global_preferences->sync();
+      delay(100);  // let the log reach the UART
+      arch_restart();
+    }
+  }
+#endif
 
   switch (result.status) {
     case XR806_STANDBY_ENTERED:
@@ -366,10 +408,18 @@ void XR806StandbyController::resumed_(int pm_return, uint32_t event) {
   resume.pm_return = pm_return;
   resume.expected_source = expected;
   resume.wake_timer = (event & XR806_WAKE_EVENT_TIMER) != 0;
-  if (resume.wake_timer)
-    this->timer_deadline_us_ = 0;
   resume.wake_gpio = this->has_wake_pin_ && (event & xr806_wake_pin_event(this->wake_pin_)) != 0;
   resume.wake_wlan = (event & XR806_WAKE_EVENT_WLAN) != 0;
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+  // With the changed WLAN firmware Home Assistant's ping ends the sleep in place of the host timer (see
+  // api_keepalive_offload.cpp); the participants treat that wake as the periodic one.
+  if (resume.wake_wlan && !resume.wake_timer && keepalive_offload_planned_wake()) {
+    resume.wake_timer = true;
+    ESP_LOGD(TAG, "Planned wake by the peer's ping");
+  }
+#endif
+  if (resume.wake_timer)
+    this->timer_deadline_us_ = 0;
   for (size_t i = 0; i < this->participant_count_; ++i)
     this->participants_[i]->standby_resumed(resume);
   // With the link kept up every received packet ends a standby; keep those wakes out of the INFO log.

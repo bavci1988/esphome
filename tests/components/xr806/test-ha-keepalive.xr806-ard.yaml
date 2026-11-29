@@ -1,0 +1,22 @@
+# Home Assistant keepalive by the WLAN firmware while the CPU sleeps
+xr806:
+  standby:
+    enabled: true
+    wake_after: 270s
+  wlan:
+    dtim: 3
+    stay_connected: true
+  ha_wifi_fw_keepalive:
+    enabled: true
+
+wifi:
+  ssid: MySSID
+  password: password1
+  power_save_mode: light
+
+api:
+  encryption:
+    key: "pz9e6sCcYa7KLRn94ZBPVEnoRBrE6XrJtg3Lbb6pfpM="
+
+ota:
+  - platform: esphome
