@@ -2,7 +2,7 @@
 
 #include "esphome/core/defines.h"
 
-#if defined(USE_XR806) && defined(USE_XR806_API_KEEPALIVE_OFFLOAD)
+#if defined(USE_XR806) && (defined(USE_XR806_API_KEEPALIVE_OFFLOAD) || defined(USE_XR806_WLAN_SLEEP_DIAG))
 
 // The WLAN core's power domain (SYS3) as seen from the CPU's power control block.
 
@@ -65,4 +65,4 @@ XR806_WLAN_POWER_FLASH inline uint8_t revive_domain() {
 
 }  // namespace esphome::xr806::wlan_power
 
-#endif  // USE_XR806 && USE_XR806_API_KEEPALIVE_OFFLOAD
+#endif  // USE_XR806 && (USE_XR806_API_KEEPALIVE_OFFLOAD || USE_XR806_WLAN_SLEEP_DIAG)

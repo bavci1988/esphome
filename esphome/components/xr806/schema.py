@@ -51,6 +51,7 @@ CONF_PING_INTERVAL = "ping_interval"
 CONF_HOST_SLEEP = "host_sleep"
 CONF_LOAD_AT_BOOT = "load_at_boot"
 CONF_WLAN_FW_SWAP_ID = "wlan_fw_swap_id"
+CONF_DIAGNOSE_WLAN_SLEEP = "diagnose_wlan_sleep"
 
 # How the board makes the chip's core voltage: the internal LDO, or the internal DC-DC converter
 # (an inductor at VDD_LX). The firmware and the bootloader must match it, or the SDK stops at boot.
@@ -236,6 +237,8 @@ COMPONENT_SCHEMA = {
     cv.Optional(CONF_STANDBY): cv.All(*_renamed_ms_keys(), STANDBY_SCHEMA),
     cv.GenerateID(CONF_WLAN_FW_SWAP_ID): cv.declare_id(XR806WlanFirmwareSwap),
     cv.Optional(CONF_HA_WIFI_FW_KEEPALIVE): HA_WIFI_FW_KEEPALIVE_SCHEMA,
+    # Logs the WLAN core's timers, clock and the driver's frame counters around every standby.
+    cv.Optional(CONF_DIAGNOSE_WLAN_SLEEP, default=False): cv.boolean,
     # Options of the native XR806 port, so its configurations keep validating
     cv.Optional(CONF_LOWPOWER): cv.All(
         cv.boolean,
@@ -540,6 +543,8 @@ async def component_extra_to_code(config: ConfigType) -> None:
         # Selects the SDK configuration and the bootloader for the DC-DC converter
         cg.add_platformio_option("board_build.xr806_power", "dcdc")
 
+    if config[CONF_DIAGNOSE_WLAN_SLEEP]:
+        cg.add_define("USE_XR806_WLAN_SLEEP_DIAG")
     if CONF_STANDBY in config:
         await _standby_to_code(config)
 

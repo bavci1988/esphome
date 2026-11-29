@@ -7,6 +7,9 @@
 
 #include "standby_controller.h"
 #include "lowpower_policy.h"
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+#include "wlan_sleep_diag.h"
+#endif
 #ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
 #include "api_keepalive_offload.h"
 #include "wlan_fw_swap.h"
@@ -234,6 +237,9 @@ bool XR806StandbyController::commit_(void *arg) {
   // A participant may have logged above; give that line time to leave the UART.
   (void) drain_log_uart();
 #endif
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+  wlan_sleep_diag::before_standby();
+#endif
 #ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
   // A suspend that the WLAN driver refuses costs seconds awake. The wait is the last step before the suspend:
   // handing the connection to the firmware above takes long enough for the driver's timer to start again.
@@ -302,6 +308,10 @@ void XR806StandbyController::attempt_standby_() {
     UnavoidableBlockingScope sleeping;
     result = xr806_standby_enter(&config);
   }
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+  if (result.status == XR806_STANDBY_ENTERED)
+    wlan_sleep_diag::after_wake(result.pm_return, result.event);
+#endif
   p.end_commit();
   p.set_scheduler_idle(false);
   p.set_wake_source_ready(false);

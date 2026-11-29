@@ -2,7 +2,7 @@
 
 #include "esphome/core/defines.h"
 
-#if defined(USE_XR806) && defined(USE_XR806_API_KEEPALIVE_OFFLOAD)
+#if defined(USE_XR806) && (defined(USE_XR806_API_KEEPALIVE_OFFLOAD) || defined(USE_XR806_WLAN_SLEEP_DIAG))
 
 #include <cstddef>
 #include <cstdint>
@@ -53,4 +53,4 @@ inline int wlan_read_words(uint32_t address, uint32_t *words, uint32_t count) {
 
 }  // namespace esphome::xr806
 
-#endif  // USE_XR806 && USE_XR806_API_KEEPALIVE_OFFLOAD
+#endif  // USE_XR806 && (USE_XR806_API_KEEPALIVE_OFFLOAD || USE_XR806_WLAN_SLEEP_DIAG)
