@@ -58,11 +58,15 @@ class TuyaLowPowerStandbyState {
 
   /// The platform declined a standby attempt. The first decline after CMD12/01 is the intended one; true when a
   /// later one needs CMD12/00 to tell the MCU that the module stays awake.
-  bool cancelled() {
+  /// keep_consent: the network stays connected during standby. The MCU sleeps under its consent anyway, so a later
+  /// decline keeps the consent and the sent CMD12/01, and the next attempt uses them; no CMD12/00 is needed.
+  bool cancelled(bool keep_consent = false) {
     if (this->deferred_) {
       this->deferred_ = false;
       return false;
     }
+    if (keep_consent && this->notified_ && !this->recovery_required_)
+      return false;
     return this->force_cancel();
   }
 

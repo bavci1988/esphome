@@ -93,6 +93,25 @@ TEST(TuyaLowPowerStandbyState, KeepConsentWhileNetworkStaysConnected) {
   EXPECT_FALSE(s.requested());
 }
 
+TEST(TuyaLowPowerStandbyState, DeclineKeepsConsentWhileNetworkStaysConnected) {
+  State s;
+  EXPECT_TRUE(s.accept_request());
+  EXPECT_FALSE(s.cancelled(true));  // Before CMD12/01 there is no consent to keep
+  EXPECT_FALSE(s.requested());
+
+  EXPECT_TRUE(s.accept_request());
+  s.notification_sent();
+  EXPECT_FALSE(s.cancelled(true));  // The intended decline after CMD12/01
+  EXPECT_TRUE(s.ready_for_pm());
+  EXPECT_FALSE(s.cancelled(true));  // A later decline keeps the consent: no CMD12/00
+  EXPECT_TRUE(s.requested());
+  EXPECT_TRUE(s.ready_for_pm());  // The next attempt uses the sent CMD12/01
+
+  s.transport_fault();
+  EXPECT_FALSE(s.requested());  // A transport fault still ends the consent
+  EXPECT_FALSE(s.accept_request());
+}
+
 TEST(TuyaLowPowerStandbyState, TransportFaultBlocksUntilRecovered) {
   State s;
   EXPECT_TRUE(s.accept_request());

@@ -383,9 +383,14 @@ bool TuyaUART::low_power_prepare_for_standby() {
 }
 
 void TuyaUART::low_power_standby_cancelled() {
-  const bool compensate = this->lp_standby_.cancelled();
-  if (!this->lp_standby_.requested())
+  const bool keep = this->lp_host_->standby_keeps_network();
+  const bool compensate = this->lp_standby_.cancelled(keep);
+  if (!this->lp_standby_.requested()) {
     this->lp_host_->request_standby(false);
+  } else if (keep && !this->lp_standby_.needs_notification()) {
+    // The MCU still sleeps under its consent: ask again, as the controller may have dropped its request
+    this->lp_host_->request_standby(true);
+  }
   if (compensate)
     this->send_low_power_awake_notification_();
   this->update_low_power_sleep_lock_();
