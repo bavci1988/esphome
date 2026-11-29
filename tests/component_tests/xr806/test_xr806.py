@@ -620,6 +620,151 @@ def test_stay_connected_rejects_invalid_configs(
     assert message in capsys.readouterr().out
 
 
+def test_ha_wifi_fw_keepalive(
+    generate_main: Callable[[str | Path], str],
+    component_config_path: Callable[[str], Path],
+) -> None:
+    generated = generate_main(component_config_path("ha_wifi_fw_keepalive.yaml"))
+
+    assert "-DUSE_XR806_API_KEEPALIVE_OFFLOAD" in CORE.build_flags
+    assert "set_keepalive_offload(8, true)" in generated
+    assert "XR806WlanFirmwareSwap" in generated
+    assert not any(d.name == "USE_XR806_WLAN_FW_LOAD_AT_BOOT" for d in CORE.defines)
+
+
+def test_ha_wifi_fw_keepalive_load_at_boot(
+    generate_main: Callable[[str | Path], str],
+    component_config_path: Callable[[str], Path],
+    tmp_path: Path,
+) -> None:
+    config = component_config_path("ha_wifi_fw_keepalive.yaml").read_text()
+    path = tmp_path / "ha_wifi_fw_keepalive.yaml"
+    path.write_text(
+        config.replace(
+            "    ping_interval: 8s\n",
+            "    ping_interval: 8s\n    load_at_boot: true\n",
+        )
+    )
+
+    generate_main(path)
+
+    assert any(d.name == "USE_XR806_WLAN_FW_LOAD_AT_BOOT" for d in CORE.defines)
+
+
+def test_ha_wifi_fw_keepalive_default_interval(
+    generate_main: Callable[[str | Path], str],
+    component_config_path: Callable[[str], Path],
+    tmp_path: Path,
+) -> None:
+    config = component_config_path("ha_wifi_fw_keepalive.yaml").read_text()
+    path = tmp_path / "ha_wifi_fw_keepalive.yaml"
+    path.write_text(config.replace("    ping_interval: 8s\n", ""))
+
+    assert "set_keepalive_offload(10, true)" in generate_main(path)
+
+
+@pytest.mark.parametrize(
+    ("wake_after", "warns"),
+    [("272s", False), ("273s", True)],
+)
+def test_ha_wifi_fw_keepalive_warns_about_long_sleep(
+    generate_main: Callable[[str | Path], str],
+    component_config_path: Callable[[str], Path],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    wake_after: str,
+    warns: bool,
+) -> None:
+    config = component_config_path("ha_wifi_fw_keepalive.yaml").read_text()
+    path = tmp_path / "ha_wifi_fw_keepalive.yaml"
+    path.write_text(config.replace("wake_after: 60s", f"wake_after: {wake_after}"))
+
+    generate_main(path)
+
+    assert ("wakes after about 272 s" in caplog.text) == warns
+
+
+@pytest.mark.parametrize(
+    "enabled", ["    enabled: false\n", ""], ids=["disabled", "default"]
+)
+def test_ha_wifi_fw_keepalive_disabled(
+    generate_main: Callable[[str | Path], str],
+    component_config_path: Callable[[str], Path],
+    tmp_path: Path,
+    enabled: str,
+) -> None:
+    config = component_config_path("ha_wifi_fw_keepalive.yaml").read_text()
+    path = tmp_path / "ha_wifi_fw_keepalive.yaml"
+    # Without stay_connected the enabled block is rejected; a disabled one must not be.
+    path.write_text(
+        config.replace(
+            "    enabled: true\n    ping_interval", f"{enabled}    ping_interval"
+        ).replace("    stay_connected: true\n", "    stay_connected: false\n")
+    )
+
+    generated = generate_main(path)
+
+    assert "-DUSE_XR806_API_KEEPALIVE_OFFLOAD" not in CORE.build_flags
+    assert "set_keepalive_offload" not in generated
+    assert "XR806WlanFirmwareSwap" not in generated
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (
+            "    stay_connected: true\n",
+            "    stay_connected: false\n",
+            "xr806.ha_wifi_fw_keepalive requires xr806.wlan.stay_connected",
+        ),
+        (
+            '  encryption:\n    key: "pz9e6sCcYa7KLRn94ZBPVEnoRBrE6XrJtg3Lbb6pfpM="\n',
+            "",
+            "xr806.ha_wifi_fw_keepalive requires api with an encryption key",
+        ),
+        (
+            "    ping_interval: 8s\n",
+            "    ping_interval: 300s\n",
+            "ping_interval",
+        ),
+    ],
+)
+def test_ha_wifi_fw_keepalive_rejects_invalid_configs(
+    component_config_path: Callable[[str], Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    old: str,
+    new: str,
+    message: str,
+) -> None:
+    config = component_config_path("ha_wifi_fw_keepalive.yaml").read_text()
+    assert old in config
+    CORE.config_path = tmp_path / "ha_wifi_fw_keepalive.yaml"
+    CORE.config_path.write_text(config.replace(old, new))
+
+    assert read_config({}) is None
+    assert message in capsys.readouterr().out
+
+
+def test_wlan_rom_dump(
+    generate_main: Callable[[str | Path], str],
+    component_config_path: Callable[[str], Path],
+    tmp_path: Path,
+) -> None:
+    config = component_config_path("stay_connected_standby.yaml").read_text()
+    path = tmp_path / "wlan_rom_dump.yaml"
+    path.write_text(
+        config.replace(
+            "  board: wxu\n", "  board: wxu\n  diagnose_wlan_rom_dump: true\n"
+        )
+    )
+
+    generated = generate_main(path)
+
+    assert "USE_XR806_WLAN_ROM_DUMP" in defines()
+    assert "XR806WlanRomDump" in generated
+
+
 def test_former_lowpower_key_is_ignored_with_a_warning(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,

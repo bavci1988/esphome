@@ -18,10 +18,18 @@ extern "C" {
 
 #include "standby_controller.h"
 #include "lowpower_policy.h"
+#include "wlan_sleep_diag.h"
+#include "wlan_mib.h"
+#include "wlan_power.h"
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+#include "api_keepalive_offload.h"
+#include "wlan_fw_swap.h"
+#endif
 
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#include "esphome/core/preferences.h"
 
 extern "C" {
 #include "driver/chip/hal_gpio.h"
@@ -58,12 +66,12 @@ static constexpr uint32_t MIN_TIMER_MS = 50;
 static constexpr uint32_t LOG_UART_QUEUED_BYTES_MAX = 129;
 
 /// Waits until the log UART has sent every byte, including the shift register. False if it is still sending
-/// after the time those bytes need at the configured baud rate.
-static bool drain_log_uart() {
+/// after the time that `bytes` need at the configured baud rate.
+static bool drain_log_uart(uint32_t bytes = LOG_UART_QUEUED_BYTES_MAX) {
   if (logger::global_logger == nullptr || logger::global_logger->get_baud_rate() == 0)
     return true;
   const uint32_t baud = logger::global_logger->get_baud_rate();
-  const uint32_t timeout_ms = LOG_UART_QUEUED_BYTES_MAX * 10 * 1000 / baud + 2;
+  const uint32_t timeout_ms = bytes * 10 * 1000 / baud + 2;
   UART_T *uart = HAL_UART_GetInstance(UART2_ID);
   const uint32_t start = millis();
   while ((uart->LINE_STATUS & UART_TX_EMPTY_BIT) == 0) {
@@ -305,8 +313,9 @@ void XR806StandbyController::attempt_standby_() {
   }
 #ifdef USE_LOGGER
   // Before the wake sources are armed, so a log UART that is still sending postpones the attempt
-  // instead of counting as a failed one.
-  if (!drain_log_uart()) {
+  // instead of counting as a failed one. Postponing cancels the attempt, and after a cancelled attempt the
+  // module can stay awake until the MCU speaks again, so this waits several times what a full FIFO needs.
+  if (!drain_log_uart(4 * LOG_UART_QUEUED_BYTES_MAX)) {
     this->cancel_prepared_(prepared);
     this->state_.postpone();
     this->busy_ = false;
@@ -319,6 +328,7 @@ void XR806StandbyController::attempt_standby_() {
   bool gpio_armed = false;
   bool timer_armed = false;
   bool pm_called = false;
+  [[maybe_unused]] bool wlan_failed = false;
   int result = -1;
   uint32_t event = 0;
   uint32_t commit_epoch = 0;
@@ -345,11 +355,19 @@ void XR806StandbyController::attempt_standby_() {
     HAL_GPIO_GetConfig(GPIO_PORT_A, pin, &previous_gpio);
     // We cannot snapshot another component's IRQ callback via
     // HAL_GPIO_GetConfig(). Never hijack an already active EINT/output mux.
+    if (previous_gpio.mode == GPIOx_Pn_F6_EINT && !this->wake_pin_seen_free_) {
+      // Pin settings survive a restart: this is the wake interrupt of a standby that a reset cut short.
+      ESP_LOGW(TAG, "Wake PA%u still in interrupt mode from before the restart; releasing it",
+               static_cast<unsigned>(this->wake_pin_));
+      previous_gpio.mode = GPIOx_Pn_F0_INPUT;
+      HAL_GPIO_Init(GPIO_PORT_A, pin, &previous_gpio);
+    }
     if (previous_gpio.mode == GPIOx_Pn_F6_EINT || previous_gpio.mode == GPIOx_Pn_F1_OUTPUT) {
       ESP_LOGE(TAG, "Wake PA%u already owned by IRQ/output client; refusing standby",
                static_cast<unsigned>(this->wake_pin_));
       goto abort;
     }
+    this->wake_pin_seen_free_ = true;
     GPIO_InitParam eint = previous_gpio;
     eint.mode = GPIOx_Pn_F6_EINT;
     eint.pull = this->wake_falling_ ? GPIO_PULL_UP : GPIO_PULL_DOWN;
@@ -386,6 +404,21 @@ void XR806StandbyController::attempt_standby_() {
   if (!p.commit_valid(commit_epoch))
     goto abort;
 
+  for (size_t i = 0; i < this->participant_count_; ++i)
+    this->participants_[i]->standby_committing();
+#ifdef USE_LOGGER
+  // A participant may have logged above; give that line time to leave the UART.
+  (void) drain_log_uart();
+#endif
+
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+  wlan_sleep_diag::before_standby();
+#endif
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+  // A suspend that the WLAN driver refuses costs seconds awake. The wait is the last step before the suspend:
+  // handing the connection to the firmware above takes long enough for the driver's timer to start again.
+  keepalive_offload_wait_for_driver();
+#endif
   HAL_Wakeup_SetEvent(0);
   pm_called = true;
   // '500' is the SDK wakelock-touch deadline, NOT an upper bound on the
@@ -397,6 +430,13 @@ void XR806StandbyController::attempt_standby_() {
     result = pm_enter_mode_timeout(PM_MODE_STANDBY, 500);
   }
   event = HAL_Wakeup_GetEvent();
+#ifdef USE_WIFI
+  // Read now: the driver's recovery task clears the flag again within a moment.
+  wlan_failed = wlan_driver_failed();
+#endif
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+  wlan_sleep_diag::after_wake(result, event);
+#endif
 
 abort:
   p.end_commit();
@@ -411,6 +451,33 @@ abort:
     // Do not deinitialize an MCU-owned pin: restore its original mux.
     HAL_GPIO_Init(GPIO_PORT_A, static_cast<GPIO_Pin>(this->wake_pin_), &previous_gpio);
   }
+
+#ifdef USE_WIFI
+  if (pm_called && (wlan_failed || wlan_driver_failed())) {
+    // The WLAN core hung during standby ("Device cannot wakeup"). The driver's own recovery does not bring it back,
+    // and the next request to the driver (from the WLAN component, for example its fallback AP) faults the CPU
+    // while the domain is down. With the firmware swap component the core is restarted, otherwise the device.
+    // Only after the wake sources are released above: pin settings survive the restart.
+    // Bring the power domain back first: with it down, every access to the core blocks the CPU.
+    const uint8_t revived = wlan_power::revive_domain();
+    ESP_LOGE(TAG, "The WLAN core stopped answering during standby; its power domain %s",
+             revived == 0   ? LOG_STR_LITERAL("was up")
+             : revived == 1 ? LOG_STR_LITERAL("came up on the wake request")
+             : revived == 2 ? LOG_STR_LITERAL("came up after a reset")
+                            : LOG_STR_LITERAL("stays down"));
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+    const bool recovering = revived != 3 && wlan_fw_recover_after_hang();
+#else
+    const bool recovering = false;
+#endif
+    if (!recovering) {
+      ESP_LOGE(TAG, "Restarting");
+      global_preferences->sync();
+      delay(100);  // let the log reach the UART
+      arch_restart();
+    }
+  }
+#endif
 
   if (!pm_called) {
     this->cancel_prepared_(prepared);
@@ -442,10 +509,18 @@ abort:
     resume.pm_return = result;
     resume.expected_source = expected;
     resume.wake_timer = (event & XR806StandbyCoordinatorState::WAKE_TIMER) != 0;
-    if (resume.wake_timer)
-      this->timer_deadline_us_ = 0;
     resume.wake_gpio = wake_io >= 0 && (event & (1u << wake_io)) != 0;
     resume.wake_wlan = (event & XR806StandbyCoordinatorState::WAKE_WLAN) != 0;
+#ifdef USE_XR806_API_KEEPALIVE_OFFLOAD
+    // With the patched WLAN firmware Home Assistant's ping ends the sleep in place of the host timer (see
+    // api_keepalive_offload.cpp); the participants treat that wake as the periodic one.
+    if (resume.wake_wlan && !resume.wake_timer && keepalive_offload_planned_wake()) {
+      resume.wake_timer = true;
+      ESP_LOGD(TAG, "Planned wake by the peer's ping");
+    }
+#endif
+    if (resume.wake_timer)
+      this->timer_deadline_us_ = 0;
     for (size_t i = 0; i < this->participant_count_; ++i)
       this->participants_[i]->standby_resumed(resume);
     // With the link kept up every received packet ends a standby; keep those wakes out of the INFO log.

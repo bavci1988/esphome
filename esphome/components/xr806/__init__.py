@@ -9,7 +9,9 @@ from esphome.components.const import CONF_ENABLED
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_BOARD,
+    CONF_ENCRYPTION,
     CONF_ID,
+    CONF_KEY,
     CONF_PROTOCOL,
     CONF_TOOLCHAIN,
     CONF_UART_ID,
@@ -55,6 +57,14 @@ CONF_WAKE_AFTER = "wake_after"
 BOOT_HOLD_MARGIN_MS = 2000
 CONF_WAKE_PIN = "wake_pin"
 CONF_WAKE_EDGE = "wake_edge"
+CONF_HA_WIFI_FW_KEEPALIVE = "ha_wifi_fw_keepalive"
+CONF_PING_INTERVAL = "ping_interval"
+CONF_HOST_SLEEP = "host_sleep"
+CONF_LOAD_AT_BOOT = "load_at_boot"
+CONF_DIAGNOSE_WLAN_ROM_DUMP = "diagnose_wlan_rom_dump"
+CONF_DIAGNOSE_WLAN_SLEEP = "diagnose_wlan_sleep"
+CONF_WLAN_ROM_DUMP_ID = "wlan_rom_dump_id"
+CONF_WLAN_FW_SWAP_ID = "wlan_fw_swap_id"
 
 xr806_ns = cg.esphome_ns.namespace("xr806")
 XR806WiFiStandby = xr806_ns.class_("XR806WiFiStandby", cg.Component)
@@ -64,6 +74,8 @@ XR806OTAStandbyGuard = xr806_ns.class_("XR806OTAStandbyGuard", cg.Component)
 XR806HTTPStandby = xr806_ns.class_("XR806HTTPStandby", cg.Component)
 XR806MQTTStandby = xr806_ns.class_("XR806MQTTStandby", cg.Component)
 XR806TuyaLowPowerHost = xr806_ns.class_("XR806TuyaLowPowerHost", cg.Component)
+XR806WlanRomDump = xr806_ns.class_("XR806WlanRomDump", cg.Component)
+XR806WlanFirmwareSwap = xr806_ns.class_("XR806WlanFirmwareSwap", cg.Component)
 
 
 # Radio settings for the standard wifi: component. DTIM and the listen interval
@@ -100,6 +112,40 @@ def validate_wake_pin(value: object) -> int:
             + ", ".join(_wake_pin_name(gpio) for gpio in _WAKE_GPIOS)
         )
     return number
+
+
+# The only switch for everything that changes how the WLAN firmware behaves during standby. The API connection
+# is handed to the patched firmware's TCP keepalive, which sends a list of pre-encrypted PingResponses while the
+# CPU sleeps; after the wake the host takes the connection back where the firmware left it.
+# Frames the firmware can send in one sleep: its list holds 30 frames of an encrypted PingResponse (FRAME_BYTES in
+# api_keepalive_offload.cpp and keepalive.c), and one stays with the host to answer Home Assistant's ping.
+HA_KEEPALIVE_MAX_FRAMES = 29
+# The firmware stops this long before wake_after, so that Home Assistant's own ping wakes the host (two
+# PEER_IDLE_PING_MS in api_keepalive_offload.cpp).
+HA_PING_WAIT_S = 40
+HA_WIFI_FW_KEEPALIVE_SCHEMA = cv.Schema(
+    {
+        cv.Optional(CONF_ENABLED, default=False): cv.boolean,
+        # Home Assistant pings after 20 s without a message from the device; the host also needs a few seconds
+        # before standby (api_keepalive_offload.cpp, PEER_PING_LIMIT_MS). With 12 s a host that is awake for 5 s
+        # has to send one more PingResponse and wait before every standby.
+        cv.Optional(CONF_PING_INTERVAL, default="10s"): cv.All(
+            cv.positive_time_period_seconds,
+            cv.Range(min=cv.TimePeriod(seconds=1), max=cv.TimePeriod(seconds=12)),
+        ),
+        cv.Optional(CONF_HOST_SLEEP, default=True): cv.boolean,
+        # False: boot with the stock WLAN firmware and load the patched one a minute later, so a broken patch
+        # still leaves time for an OTA update. True: load it at boot; after three starts without a confirmed
+        # connection the stock firmware is used until the next update.
+        cv.Optional(CONF_LOAD_AT_BOOT, default=False): cv.boolean,
+    }
+)
+
+
+def _ha_wifi_fw_keepalive(config: ConfigType) -> ConfigType | None:
+    """Return the ha_wifi_fw_keepalive block when it is enabled."""
+    keepalive = config.get(CONF_HA_WIFI_FW_KEEPALIVE)
+    return keepalive if keepalive is not None and keepalive[CONF_ENABLED] else None
 
 
 # Production standby coordinator: deliberately does NOT implement any
@@ -174,6 +220,25 @@ def _update_core_data(config: ConfigType) -> ConfigType:
             )
         if not config[CONF_STANDBY][CONF_ENABLED]:
             raise cv.Invalid("Remove xr806.standby when disabled")
+    if (keepalive := _ha_wifi_fw_keepalive(config)) is not None:
+        if not config[CONF_WLAN][CONF_STAY_CONNECTED]:
+            raise cv.Invalid(
+                f"xr806.{CONF_HA_WIFI_FW_KEEPALIVE} requires xr806.wlan.stay_connected",
+                path=[CONF_HA_WIFI_FW_KEEPALIVE],
+            )
+        # The firmware sends a frame every ping_interval until HA_PING_WAIT_S before wake_after, and its frame list
+        # is limited. With Home Assistant connected, a longer sleep ends when the list is used up.
+        interval_s = keepalive[CONF_PING_INTERVAL].total_seconds
+        longest_s = HA_PING_WAIT_S + interval_s * HA_KEEPALIVE_MAX_FRAMES
+        if config[CONF_STANDBY][CONF_WAKE_AFTER].total_milliseconds > longest_s * 1000:
+            _LOGGER.warning(
+                "xr806.standby.wake_after needs more than %d keepalive frames at a "
+                "ping_interval of %d s; while Home Assistant is connected the device "
+                "wakes after about %d s",
+                HA_KEEPALIVE_MAX_FRAMES,
+                interval_s,
+                longest_s,
+            )
     CORE.data[KEY_CORE][KEY_TARGET_PLATFORM] = DOMAIN
     CORE.data[KEY_CORE][KEY_TARGET_FRAMEWORK] = Framework.XRADIO
     # Version of the pinned XRadio SDK (include/version.h), for require_framework_version().
@@ -221,6 +286,8 @@ CONFIG_SCHEMA = cv.All(
             # Former switch for power management, now implied by standby
             cv.Optional(CONF_LOWPOWER): cv.boolean,
             cv.GenerateID(CONF_TUYA_HOST_ID): cv.declare_id(XR806TuyaLowPowerHost),
+            cv.GenerateID(CONF_WLAN_ROM_DUMP_ID): cv.declare_id(XR806WlanRomDump),
+            cv.GenerateID(CONF_WLAN_FW_SWAP_ID): cv.declare_id(XR806WlanFirmwareSwap),
             cv.Required(CONF_BOARD): cv.one_of("wxu", lower=True),
             cv.Optional(CONF_WLAN, default={}): XR806_WLAN_SCHEMA,
             cv.Optional(CONF_STANDBY): cv.All(
@@ -230,6 +297,11 @@ CONFIG_SCHEMA = cv.All(
                 STANDBY_SCHEMA,
             ),
             cv.Optional(CONF_OTA_DIAGNOSTIC_READONLY, default=False): cv.boolean,
+            cv.Optional(CONF_HA_WIFI_FW_KEEPALIVE): HA_WIFI_FW_KEEPALIVE_SCHEMA,
+            # Diagnostics: print the WLAN core's ROM to the log, read through the stock firmware.
+            cv.Optional(CONF_DIAGNOSE_WLAN_ROM_DUMP, default=False): cv.boolean,
+            # Logs the WLAN core's timers, clock and the driver's frame counters around every standby.
+            cv.Optional(CONF_DIAGNOSE_WLAN_SLEEP, default=False): cv.boolean,
             cv.Optional(CONF_TOOLCHAIN): cv.toolchain_enum(_TOOLCHAINS),
         }
     ),
@@ -299,8 +371,21 @@ def _final_validate_stay_connected(config: ConfigType) -> ConfigType:
     return config
 
 
+def _final_validate_ha_wifi_fw_keepalive(config: ConfigType) -> ConfigType:
+    if _ha_wifi_fw_keepalive(config) is None:
+        return config
+    api_config = fv.full_config.get().get("api")
+    if api_config is None or CONF_KEY not in api_config.get(CONF_ENCRYPTION, {}):
+        raise cv.Invalid(
+            f"xr806.{CONF_HA_WIFI_FW_KEEPALIVE} requires api with an encryption key",
+            path=[CONF_HA_WIFI_FW_KEEPALIVE],
+        )
+    return config
+
+
 FINAL_VALIDATE_SCHEMA = cv.All(
     _final_validate_uart,
+    _final_validate_ha_wifi_fw_keepalive,
     _final_validate_wake_pin_ownership,
     _final_validate_stay_connected,
 )
@@ -384,6 +469,24 @@ async def to_code(config: ConfigType) -> None:
             )
             api_standby = cg.new_Pvariable(cfg[CONF_API_STANDBY_ID])
             await cg.register_component(api_standby, {})
+            if (keepalive := _ha_wifi_fw_keepalive(config)) is not None:
+                # A build flag, not a define: the XR806 makefile links lwip_write wrappers only with it.
+                cg.add_build_flag("-DUSE_XR806_API_KEEPALIVE_OFFLOAD")
+                cg.add_global(
+                    cg.RawStatement(
+                        '#include "esphome/components/xr806/wlan_fw_swap.h"'
+                    )
+                )
+                if keepalive[CONF_LOAD_AT_BOOT]:
+                    cg.add_define("USE_XR806_WLAN_FW_LOAD_AT_BOOT")
+                fw_swap = cg.new_Pvariable(config[CONF_WLAN_FW_SWAP_ID])
+                await cg.register_component(fw_swap, {})
+                cg.add(
+                    api_standby.set_keepalive_offload(
+                        keepalive[CONF_PING_INTERVAL].total_seconds,
+                        keepalive[CONF_HOST_SLEEP],
+                    )
+                )
         if "mqtt" in CORE.config:
             # Disconnects cleanly before standby and votes MQTT_BUSY until the socket is closed.
             cg.add_global(
@@ -424,6 +527,16 @@ async def to_code(config: ConfigType) -> None:
     cg.add_define("ESPHOME_BOARD", config[CONF_BOARD])
     # Chip name for the API and for the chipFamily of http_request update manifests.
     cg.add_define("ESPHOME_VARIANT", "XR806")
+
+    if config[CONF_DIAGNOSE_WLAN_SLEEP]:
+        cg.add_define("USE_XR806_WLAN_SLEEP_DIAG")
+    if config[CONF_DIAGNOSE_WLAN_ROM_DUMP] and "wifi" in CORE.config:
+        cg.add_define("USE_XR806_WLAN_ROM_DUMP")
+        cg.add_global(
+            cg.RawStatement('#include "esphome/components/xr806/wlan_rom_dump.h"')
+        )
+        rom_dump = cg.new_Pvariable(config[CONF_WLAN_ROM_DUMP_ID])
+        await cg.register_component(rom_dump, {})
 
     if "wifi" in CORE.config:
         wlan = config[CONF_WLAN]
@@ -576,6 +689,26 @@ def run_compile(args: object, config: ConfigType) -> bool:
     libraries_mk = obj / "libraries.mk"
     xr806_libraries.write_fragment(libraries, obj, libraries_mk)
     variables["XR806_LIBRARIES_MK"] = str(libraries_mk)
+
+    if _ha_wifi_fw_keepalive(CORE.config.get(DOMAIN, {})) is not None:
+        # The keepalive frame list needs the WLAN firmware with the keepalive and sleep modules. It goes into the
+        # application; the flash image keeps the stock one, and XR806WlanFirmwareSwap serves the changed one at boot
+        # or a minute later.
+        from .build_support import wlan_fw_module
+
+        try:
+            patched = wlan_fw_module.write_firmware(
+                sdk_root / "bin/xradio_v3/wlan_fw.bin",
+                obj / "wlan_fw_keepalive.bin",
+                paths.toolchain_bin,
+            )
+        except (OSError, wlan_fw_module.WlanFirmwareModuleError) as err:
+            raise EsphomeError(f"XR806 WLAN firmware build failed: {err}") from err
+        variables["XR806_WLAN_FW_PATCHED"] = str(patched)
+        print(
+            "[XR806] WLAN firmware with the keepalive and sleep modules built; the stock one stays in flash",
+            flush=True,
+        )
 
     command = [
         "make",

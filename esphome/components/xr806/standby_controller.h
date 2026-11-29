@@ -36,6 +36,8 @@ class XR806StandbyParticipant {
   // A connected network owner can veto before acknowledging MCU CMD38.
   virtual bool may_quiesce() const { return true; }
   virtual bool prepare_for_standby() = 0;
+  // Called once every check has passed, right before the chip sleeps; nothing can refuse standby after it.
+  virtual void standby_committing() {}
   virtual void standby_cancelled() = 0;
   virtual void standby_resumed(const XR806StandbyResume &event) = 0;
 };
@@ -71,6 +73,7 @@ class XR806StandbyController final : public Component {
   uint8_t wake_pin() const { return this->wake_pin_; }
   bool requires_external_sync() const { return this->external_sync_required_; }
   bool stay_connected() const { return this->stay_connected_; }
+  uint32_t wake_after_ms() const { return this->wake_after_ms_; }
 
   bool may_quiesce() const;
   bool services_quiesced() const;
@@ -107,6 +110,7 @@ class XR806StandbyController final : public Component {
   uint32_t boot_hold_ms_{0};
   uint8_t wake_pin_{20};
   bool has_wake_pin_{false};
+  bool wake_pin_seen_free_{false};  // since boot; false marks an interrupt mode left over from before a restart
   bool wake_falling_{true};
   bool no_uart_{false};
   bool no_network_{false};
