@@ -4,6 +4,7 @@
     defined(USE_XR806_API_KEEPALIVE_OFFLOAD)
 
 #include <algorithm>
+#include <cerrno>
 #include <cinttypes>
 #include <cstring>
 
@@ -119,6 +120,8 @@ static constexpr uint16_t STAY_AWAKE_WAIT_MS = 500;
 static constexpr uint32_t STAY_AWAKE_ATTEMPT_GAP_MS = 2000;
 // lwIP holds the small ping back (Nagle) until the frames sent before it are acknowledged.
 static constexpr uint32_t PEER_ANSWER_WAIT_MS = 1000;
+// How long the held frames may wait for room in lwIP's send buffer.
+static constexpr uint32_t HELD_FRAMES_WAIT_MS = 1000;
 
 // Diagnostics for keepalive timers that stopped firing while the WLAN core still answers: the ROM's timer list
 // (head at 0xFFF01C6C: first node, ..., +0x14 processing flag), the period and retransmit timers of server 0
@@ -299,12 +302,32 @@ void XR806APIKeepaliveOffload::stop_firmware_() {
   request(WLAN_EXT_CMD_SET_P2P_KPALIVE_CFG, reinterpret_cast<uint32_t>(&offload_cmd.kpalive));
 }
 
+// The held frames lie back to back in the capture, so they go out in one write. Written one by one, each became a
+// segment of its own, and after a wake soon after arming (none sent by the firmware, 24 held) lwIP's queue of
+// unacknowledged segments (17 on LibreTiny) filled up before Home Assistant acknowledged the first ones.
 void XR806APIKeepaliveOffload::send_unsent_(uint32_t from) {
-  for (uint32_t k = from; k < this->frame_count_; ++k) {
-    if (__real_lwip_write(this->fd_, frame_capture.data + k * this->frame_len_, this->frame_len_) != this->frame_len_) {
-      this->close_("sending a held frame failed");
-      return;
+  if (from >= this->frame_count_)
+    return;
+  const uint8_t *data = frame_capture.data + from * this->frame_len_;
+  size_t left = (this->frame_count_ - from) * this->frame_len_;
+  const uint32_t start = millis();
+  while (left != 0) {
+    const ssize_t written = __real_lwip_write(this->fd_, data, left);
+    if (written > 0) {
+      data += written;
+      left -= static_cast<size_t>(written);
+      continue;
     }
+    // A full send buffer empties as Home Assistant acknowledges; the rest of a frame must still follow.
+    const int error = errno;
+    if (written < 0 && (error == EAGAIN || error == EWOULDBLOCK) && millis() - start < HELD_FRAMES_WAIT_MS) {
+      delay(10);
+      continue;
+    }
+    ESP_LOGW(TAG, "Sending the held frames stopped with %u bytes left (errno %d)", static_cast<unsigned>(left),
+             written < 0 ? error : 0);
+    this->close_("sending a held frame failed");
+    return;
   }
 }
 
