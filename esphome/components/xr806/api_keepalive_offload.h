@@ -55,7 +55,8 @@ class XR806APIKeepaliveOffload {
   bool capture_frames_(api::APIConnection *client, uint32_t max_frames);
   bool configure_firmware_();
   void stop_firmware_();
-  void send_unsent_(uint32_t from);
+  /// False when the connection was closed because the frames could not be sent.
+  bool send_unsent_(uint32_t from);
   void await_peer_message_();
   void close_(const char *reason);
 

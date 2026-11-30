@@ -229,8 +229,9 @@ bool XR806APIKeepaliveOffload::capture_frames_(api::APIConnection *client, uint3
   this->fd_ = frame_capture.fd;
   this->frame_len_ = len;
   this->frame_count_ = count;
-  // A Noise frame starts with indicator 1; a plaintext connection cannot be offloaded.
-  return count != 0 && frame_capture.data[0] == 0x01 && !frame_capture.overflow;
+  // A Noise frame starts with indicator 1; a plaintext connection cannot be offloaded. A write of another length
+  // than the frames stays in the capture with its nonce used, so the capture holds nothing else.
+  return count != 0 && frame_capture.data[0] == 0x01 && !frame_capture.overflow && frame_capture.len == count * len;
 }
 
 bool XR806APIKeepaliveOffload::configure_firmware_() {
@@ -305,9 +306,9 @@ void XR806APIKeepaliveOffload::stop_firmware_() {
 // The held frames lie back to back in the capture, so they go out in one write. Written one by one, each became a
 // segment of its own, and after a wake soon after arming (none sent by the firmware, 24 held) lwIP's queue of
 // unacknowledged segments (17 on LibreTiny) filled up before Home Assistant acknowledged the first ones.
-void XR806APIKeepaliveOffload::send_unsent_(uint32_t from) {
+bool XR806APIKeepaliveOffload::send_unsent_(uint32_t from) {
   if (from >= this->frame_count_)
-    return;
+    return true;
   const uint8_t *data = frame_capture.data + from * this->frame_len_;
   size_t left = (this->frame_count_ - from) * this->frame_len_;
   const uint32_t start = millis();
@@ -316,6 +317,7 @@ void XR806APIKeepaliveOffload::send_unsent_(uint32_t from) {
     if (written > 0) {
       data += written;
       left -= static_cast<size_t>(written);
+      last_write_ms = millis();
       continue;
     }
     // A full send buffer empties as Home Assistant acknowledges; the rest of a frame must still follow.
@@ -327,8 +329,9 @@ void XR806APIKeepaliveOffload::send_unsent_(uint32_t from) {
     ESP_LOGW(TAG, "Sending the held frames stopped with %u bytes left (errno %d)", static_cast<unsigned>(left),
              written < 0 ? error : 0);
     this->close_("sending a held frame failed");
-    return;
+    return false;
   }
+  return true;
 }
 
 // Home Assistant sent no API message while the firmware kept the connection alive, only TCP ACKs. The API would
@@ -476,7 +479,8 @@ void XR806APIKeepaliveOffload::arm(uint32_t wake_after_ms) {
     this->stop_firmware_();
     memset(&offload_cmd.svr, 0, sizeof(offload_cmd.svr));
     request(WLAN_EXT_CMD_SET_P2P_SVR, reinterpret_cast<uint32_t>(&offload_cmd.svr));
-    this->send_unsent_(0);
+    // A failed send closes the connection itself; nothing is armed either way.
+    (void) this->send_unsent_(0);
     this->burst_ms_ = millis();
     this->client_ = nullptr;
     return;
@@ -563,8 +567,7 @@ void XR806APIKeepaliveOffload::disarm(const XR806StandbyResume *event) {
     this->close_("the firmware state does not match the frames");
   } else if (xr806_offload_advance(this->fd_, sent * this->frame_len_) != 0) {
     this->close_("lwIP could not take over the sequence numbers");
-  } else {
-    this->send_unsent_(sent);
+  } else if (this->send_unsent_(sent)) {
     this->burst_ms_ = millis();
     this->await_peer_message_();
     ESP_LOGD(TAG, "Resynced: lwIP sequence +%" PRIu32 " bytes, %" PRIu32 " held frames sent by the host",
