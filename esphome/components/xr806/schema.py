@@ -520,10 +520,11 @@ async def _standby_to_code(config: ConfigType) -> None:
             # firmware; xr806_wlan_fw.py builds that firmware and links it into the application.
             for symbol in ("lwip_write", "lwip_writev", "image_rw"):
                 cg.add_build_flag(f"-Wl,--wrap={symbol}")
+            # post: the link target exists by then, so the firmware can be made a dependency of it.
             cg.add_platformio_option(
                 "extra_scripts",
                 [
-                    f"pre:{Path(__file__).parent / 'build_support' / 'xr806_wlan_fw.py.script'}"
+                    f"post:{Path(__file__).parent / 'build_support' / 'xr806_wlan_fw.py.script'}"
                 ],
             )
             await _participant("wlan_fw_swap.h", config[CONF_WLAN_FW_SWAP_ID])

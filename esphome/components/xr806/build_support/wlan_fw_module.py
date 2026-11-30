@@ -20,30 +20,22 @@ when the firmware starts. The firmware is connected to the modules in a few plac
 Only the firmware with the known SHA-256 is changed; see docs/WLAN_FIRMWARE_NOTES.md in the xr806-sdk repository.
 No changed firmware is stored: the stock file comes from the SDK and the result is written to the build directory.
 
-The modules fill the free space of the firmware to a few bytes, so whether they fit depends on the compiler version,
-and the firmware was tested on hardware as built with one compiler. wlan_fw_modules_prebuilt.py therefore
-holds the compiled modules (code of this project only, no vendor code), and the build uses it. After a change to the
-sources, build it again with that compiler:
-
-    python -m esphome.components.xr806.build_support.wlan_fw_module <directory of arm-none-eabi-gcc 13.2.1>
+The modules are compiled at build time with the toolchain of the build. The free space in the firmware is small, so
+the modules are kept a little below it with every compiler used so far (GCC 10.3 and 13.2); test_wlan_fw_module.py
+checks the margin.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
-import json
 from pathlib import Path
 import struct
 import subprocess
-import sys
-import tempfile
 
 STOCK_SHA256 = "0d08b6c6d0c9bcf3af7b3ebdab55cb623f28feb8392343585255be17c98e59c8"
 SOURCE_DIR = Path(__file__).with_name("wlan_keepalive")
 SOURCES = ("keepalive.c", "sleep.c")
-HEADERS = ("rom.h",)
-PREBUILT = Path(__file__).with_name("wlan_fw_modules_prebuilt.py")
 # Addresses of firmware 02.132 that sleep.c needs.
 DEFINES = {
     "PATCH_STATE": "0xFFF0AFD0U",
@@ -231,52 +223,6 @@ def build_modules(toolchain_bin: Path, work_dir: Path) -> Modules:
     return Modules(code, symbols)
 
 
-def source_hashes() -> dict[str, str]:
-    return {
-        name: hashlib.sha256((SOURCE_DIR / name).read_bytes()).hexdigest()
-        for name in (*SOURCES, *HEADERS)
-    }
-
-
-def save_prebuilt(modules: Modules, compiler: str) -> None:
-    """Writes the compiled modules with the hashes of the sources they were built from."""
-    hooked = {hook.target for hook in HOOKS if isinstance(hook.target, str)}
-    data = {
-        "compiler": compiler,
-        "sources": source_hashes(),
-        "code": {
-            f"{address:#010x}": code.hex() for address, code in modules.code.items()
-        },
-        "symbols": {
-            name: f"{modules.symbols[name]:#010x}"
-            for name in sorted(hooked | {"module_init"})
-        },
-    }
-    PREBUILT.write_text(
-        '"""Compiled keepalive and sleep modules for WLAN firmware 02.132; written by wlan_fw_module.py."""\n\n'
-        f"MODULES = {json.dumps(data, indent=4)}\n"
-    )
-
-
-def load_prebuilt() -> Modules:
-    """The compiled modules of the repository; refused when the sources changed after they were built."""
-    from . import wlan_fw_modules_prebuilt  # noqa: PLC0415
-
-    data = wlan_fw_modules_prebuilt.MODULES
-    if data["sources"] != source_hashes():
-        raise WlanFirmwareModuleError(
-            f"{PREBUILT.name} was not built from the current module sources; build it again "
-            "(see the top of wlan_fw_module.py)"
-        )
-    return Modules(
-        {
-            int(address, 16): bytes.fromhex(code)
-            for address, code in data["code"].items()
-        },
-        {name: int(value, 16) for name, value in data["symbols"].items()},
-    )
-
-
 def _load_records(image: bytes) -> list[tuple[int, int, int]]:
     """(address, file offset, length) of every load record."""
     if image[:4] != b"XR01":
@@ -345,37 +291,11 @@ def install(stock: bytes, modules: Modules, verify_hash: bool = True) -> bytes:
     return bytes(image)
 
 
-def write_firmware(
-    stock_path: Path, output_path: Path, toolchain_bin: Path | None = None
-) -> Path:
-    """Builds the firmware at build time and writes it unless an identical file is already there.
-
-    Without a toolchain the compiled modules of the repository are used.
-    """
-    if toolchain_bin is None:
-        modules = load_prebuilt()
-    else:
-        modules = build_modules(toolchain_bin, output_path.parent / "wlan_fw_modules")
+def write_firmware(stock_path: Path, output_path: Path, toolchain_bin: Path) -> Path:
+    """Builds the firmware at build time and writes it unless an identical file is already there."""
+    modules = build_modules(toolchain_bin, output_path.parent / "wlan_fw_modules")
     firmware = install(stock_path.read_bytes(), modules)
     if not output_path.is_file() or output_path.read_bytes() != firmware:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(firmware)
     return output_path
-
-
-def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print(f"usage: python -m {__spec__.name} <directory of arm-none-eabi-gcc>")
-        return 2
-    toolchain_bin = Path(argv[1])
-    compiler = _run(
-        [str(toolchain_bin / "arm-none-eabi-gcc"), "--version"]
-    ).splitlines()[0]
-    with tempfile.TemporaryDirectory() as work_dir:
-        save_prebuilt(build_modules(toolchain_bin, Path(work_dir)), compiler)
-    print(f"{PREBUILT} written with {compiler}")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))

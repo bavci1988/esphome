@@ -40,7 +40,10 @@ def test_ha_wifi_fw_keepalive(
     for symbol in ("lwip_write", "lwip_writev", "image_rw"):
         assert f"-Wl,--wrap={symbol}" in CORE.build_flags
     scripts = CORE.platformio_options["extra_scripts"]
-    assert any(script.endswith("xr806_wlan_fw.py.script") for script in scripts)
+    assert any(
+        script.endswith("xr806_wlan_fw.py.script") and script.startswith("post:")
+        for script in scripts
+    )
 
 
 @pytest.mark.parametrize(
@@ -125,7 +128,7 @@ def test_ha_wifi_fw_keepalive_disabled(
     assert "set_keepalive_offload" not in generated
     assert "XR806WlanFirmwareSwap" not in generated
     assert "extra_scripts" not in CORE.platformio_options or not any(
-        script.endswith("xr806_wlan_fw.py.script")
+        script.endswith("xr806_wlan_fw.py.script") and script.startswith("post:")
         for script in CORE.platformio_options["extra_scripts"]
     )
 

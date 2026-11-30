@@ -97,38 +97,28 @@ _Static_assert(offsetof(struct keepalive, frames) == 0x3C, "host contract");
 
 struct keepalive ka;
 
-static uint16_t get_be16(const uint8_t *p) { return (uint16_t) ((p[0] << 8) | p[1]); }
+/* Kept as one copy instead of inlined at every use: the modules fill the free space of the firmware. */
+#define NOINLINE __attribute__((noinline))
+
+NOINLINE static uint16_t get_be16(const uint8_t *p) { return (uint16_t) ((p[0] << 8) | p[1]); }
 static uint32_t get_be32(const uint8_t *p) { return ((uint32_t) get_be16(p) << 16) | get_be16(p + 2); }
 static void put_be16(uint8_t *p, uint16_t v) {
   p[0] = v >> 8;
   p[1] = v;
 }
-static void put_be32(uint8_t *p, uint32_t v) {
+NOINLINE static void put_be32(uint8_t *p, uint32_t v) {
   put_be16(p, v >> 16);
   put_be16(p + 2, v);
 }
 static uint16_t get_le16(const uint8_t *p) { return (uint16_t) (p[0] | (p[1] << 8)); }
-static uint32_t get_le32(const uint8_t *p) { return get_le16(p) | ((uint32_t) get_le16(p + 2) << 16); }
-static void copy(void *dst, const void *src, uint32_t n) {
-  uint8_t *d = dst;
-  const uint8_t *s = src;
-  while (n--)
-    *d++ = *s++;
-}
-static void zero(void *dst, uint32_t n) {
-  uint8_t *d = dst;
-  while (n--)
-    *d++ = 0;
-}
+NOINLINE static uint32_t get_le32(const uint8_t *p) { return get_le16(p) | ((uint32_t) get_le16(p + 2) << 16); }
+/* Byte loops in the ROM (0xECE0, 0xED12, 0xED20): copy, clear, and a compare that returns 1 when both match. */
+#define copy(dst, src, n) ROM_FN(0x0000ECE1, void (*)(void *, const void *, uint32_t))(dst, src, n)
+#define zero(dst, n) ROM_FN(0x0000ED13, void (*)(void *, uint32_t))(dst, n)
+#define same(a, b, n) ROM_FN(0x0000ED21, int (*)(const void *, uint32_t, const void *, uint32_t))(a, n, b, n)
+
 /* The module's data is not part of the firmware image: called once when the firmware starts. */
 void keepalive_init(void) { zero(&ka, sizeof(ka)); }
-
-static int same(const uint8_t *a, const uint8_t *b, uint32_t n) {
-  while (n--)
-    if (*a++ != *b++)
-      return 0;
-  return 1;
-}
 
 static uint32_t sum16(const uint8_t *p, uint32_t n, uint32_t sum) {
   for (; n > 1; n -= 2, p += 2)

@@ -21,6 +21,7 @@ try:
     firmware = wlan_fw_module.write_firmware(
         sdk_dir / "bin" / "xradio_v3" / "wlan_fw.bin",
         build_dir / "wlan_fw_keepalive.bin",
+        toolchain_bin,
     )
 except (OSError, wlan_fw_module.WlanFirmwareModuleError) as err:
     raise RuntimeError(f"XR806 WLAN firmware build failed: {err}") from err
@@ -50,6 +51,9 @@ subprocess.run(
     check=True,
 )
 env.Append(LINKFLAGS=[str(blob)])  # noqa: F821
+# Passed as a link flag, the object is not a source of the link: relink when it changes. As a post: script this
+# runs after the platform builder has set PROGNAME.
+env.Depends(env.subst("$BUILD_DIR/${PROGNAME}.elf"), str(blob))  # noqa: F821
 print(
     "XR806: WLAN firmware with the keepalive and sleep modules built; the stock one stays in flash"
 )

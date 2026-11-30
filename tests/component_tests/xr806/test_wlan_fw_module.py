@@ -6,10 +6,7 @@ import struct
 
 import pytest
 
-from esphome.components.xr806.build_support import (
-    wlan_fw_module as module,
-    wlan_fw_modules_prebuilt as prebuilt,
-)
+from esphome.components.xr806.build_support import wlan_fw_module as module
 
 AREAS = ((0x1000, 0x1040), (0x2000, 0x2010))
 
@@ -134,50 +131,8 @@ def test_modules_build_and_fit(tmp_path: Path) -> None:
     for start, code in modules.code.items():
         end = next(e for s, e in module.CODE_AREAS if s == start)
         assert start + len(code) <= end
-
-
-def test_prebuilt_modules_match_the_sources() -> None:
-    """The compiled modules of the repository were built from the sources next to them."""
-    modules = module.load_prebuilt()
-
-    assert set(modules.code) <= {start for start, _ in module.CODE_AREAS}
-    for start, end in module.CODE_AREAS:
-        assert len(modules.code.get(start, b"")) <= end - start
-    for hook in module.HOOKS:
-        if isinstance(hook.target, str):
-            assert hook.target in modules.symbols
-    assert "module_init" in modules.symbols
-
-
-def test_prebuilt_modules_refused_after_a_source_change(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    hashes = module.source_hashes()
-    monkeypatch.setattr(
-        module, "source_hashes", lambda: {**hashes, "sleep.c": "changed"}
+    # The free space is small: keep a margin, so a newer compiler or a small change does not stop the build.
+    free = sum(end - start for start, end in module.CODE_AREAS) - sum(
+        len(code) for code in modules.code.values()
     )
-
-    with pytest.raises(module.WlanFirmwareModuleError, match="build it again"):
-        module.load_prebuilt()
-
-
-def test_prebuilt_modules_install_into_an_image() -> None:
-    image = module.install(_image(), module.load_prebuilt(), verify_hash=False)
-
-    for hook in module.HOOKS:
-        assert _word(image, hook.address) != hook.stock
-    assert sum(struct.unpack(f"<{len(image) // 4}I", image)) & 0xFFFFFFFF == 0
-
-
-@pytest.mark.skipif(
-    shutil.which("arm-none-eabi-gcc") is None, reason="needs the ARM toolchain"
-)
-def test_prebuilt_modules_are_what_their_compiler_builds(tmp_path: Path) -> None:
-    gcc = shutil.which("arm-none-eabi-gcc")
-    version = module._run([gcc, "--version"]).splitlines()[0]
-    if version != prebuilt.MODULES["compiler"]:
-        pytest.skip(f"the modules were built with another compiler than {version}")
-
-    built = module.build_modules(Path(gcc).parent, tmp_path)
-
-    assert built.code == module.load_prebuilt().code
+    assert free >= 64
