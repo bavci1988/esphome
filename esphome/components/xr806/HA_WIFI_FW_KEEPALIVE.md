@@ -50,6 +50,9 @@ grid, and that ping wakes the CPU. With `ping_interval: 10s` and `wake_after: 27
 and the device sleeps about 254 seconds at a time. On a TRV16 it is then awake for about 6.4 seconds, 2.5 % of the
 time.
 
+A wake by Home Assistant, a browser or OTA does not move the planned wake: the next frame list only covers the
+time left until it, so the MCU is still read about every `wake_after`.
+
 The frame list holds 29 frames. The longest sleep is therefore 40 seconds plus 29 times `ping_interval`: 330
 seconds at 10 seconds, 388 seconds at 12 seconds. A longer `wake_after` is accepted with a warning, and the device
 wakes when the list ends.

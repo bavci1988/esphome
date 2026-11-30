@@ -111,6 +111,7 @@ static constexpr uint32_t PEER_PING_LIMIT_MS = 17000;
 // Home Assistant checks at this interval whether it received anything and pings if not (aioesphomeapi keepalive),
 // so its ping comes one to two intervals after the last frame.
 static constexpr uint32_t PEER_IDLE_PING_MS = 20000;
+static constexpr uint32_t PERIOD_SLACK_MS = 1000;
 // The WLAN driver refused to suspend right after the host sent the held frames; wait this long after such a burst.
 static constexpr uint32_t SETTLE_MS = 2000;
 // How long one standby attempt waits for the driver's stay-awake timer (wlan_driver_stay_awake()), which runs for
@@ -455,7 +456,8 @@ void XR806APIKeepaliveOffload::arm(uint32_t timer_left_ms) {
   // answers the ping right after the wake.
   const uint32_t period_ms = this->period_s_ * 1000U;
   const uint32_t awake_ms = timer_left_ms > 2 * PEER_IDLE_PING_MS ? timer_left_ms - (2 * PEER_IDLE_PING_MS) : 0;
-  const uint32_t wake_frames = std::max<uint32_t>(1, awake_ms / period_ms);
+  // The deadline was set a moment before this runs; without the slack a full period would lose its last frame.
+  const uint32_t wake_frames = std::max<uint32_t>(1, (awake_ms + PERIOD_SLACK_MS) / period_ms);
   if (!this->capture_frames_(client, wake_frames + 1)) {
     if (this->frame_count_ == 0 && frame_capture.len == 0)
       return;  // Nothing reached the socket, so no nonce was used.
