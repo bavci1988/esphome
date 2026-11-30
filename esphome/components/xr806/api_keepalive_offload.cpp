@@ -435,7 +435,7 @@ bool XR806APIKeepaliveOffload::driver_may_suspend_(uint32_t now) {
   return this->stay_awake_waited_ms_ >= STAY_AWAKE_WAIT_MS;
 }
 
-void XR806APIKeepaliveOffload::arm(uint32_t wake_after_ms) {
+void XR806APIKeepaliveOffload::arm(uint32_t timer_left_ms) {
   this->client_ = nullptr;
   auto *controller = standby_controller();
   if (!this->enabled() || controller == nullptr || !controller->stay_connected() || wlan_unusable())
@@ -454,7 +454,7 @@ void XR806APIKeepaliveOffload::arm(uint32_t wake_after_ms) {
   // wakes the host. Every frame takes a Noise nonce and the host sends those the firmware did not; one spare frame
   // answers the ping right after the wake.
   const uint32_t period_ms = this->period_s_ * 1000U;
-  const uint32_t awake_ms = wake_after_ms > 2 * PEER_IDLE_PING_MS ? wake_after_ms - (2 * PEER_IDLE_PING_MS) : 0;
+  const uint32_t awake_ms = timer_left_ms > 2 * PEER_IDLE_PING_MS ? timer_left_ms - (2 * PEER_IDLE_PING_MS) : 0;
   const uint32_t wake_frames = std::max<uint32_t>(1, awake_ms / period_ms);
   if (!this->capture_frames_(client, wake_frames + 1)) {
     if (this->frame_count_ == 0 && frame_capture.len == 0)

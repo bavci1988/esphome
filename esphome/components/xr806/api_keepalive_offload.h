@@ -37,9 +37,9 @@ class XR806APIKeepaliveOffload {
     this->host_sleep_ = host_sleep;
   }
   bool enabled() const { return this->period_s_ != 0; }
-  /// Right before the chip sleeps. wake_after_ms is the coordinator's wake timer; it is shortened when the frame
-  /// list ends earlier.
-  void arm(uint32_t wake_after_ms);
+  /// Right before the chip sleeps. timer_left_ms is the time left until the coordinator's timer wake, so network
+  /// wakes do not postpone it; the frame list ends in time for it.
+  void arm(uint32_t timer_left_ms);
   /// After the wake, or when standby did not happen.
   void disarm(const XR806StandbyResume *event);
   /// After a WLAN wake while armed: whether the firmware had sent its last frame, so this is the planned wake.

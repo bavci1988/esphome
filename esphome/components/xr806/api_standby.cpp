@@ -44,7 +44,7 @@ bool XR806APIStandby::may_quiesce() const {
 void XR806APIStandby::standby_committing() {
   auto *controller = standby_controller();
   if (controller != nullptr)
-    this->offload_.arm(controller->wake_after_ms());
+    this->offload_.arm(controller->timer_left_ms());
 }
 #endif
 

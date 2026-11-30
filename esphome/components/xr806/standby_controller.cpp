@@ -228,6 +228,13 @@ bool XR806StandbyController::wake_input_active_() const {
   return this->has_wake_pin_ && xr806_wake_pin_active(this->wake_pin_, this->wake_falling_);
 }
 
+uint32_t XR806StandbyController::timer_left_ms() const {
+  if (this->timer_deadline_us_ == 0)
+    return this->wake_after_ms_;
+  const int64_t left_us = static_cast<int64_t>(this->timer_deadline_us_ - xr806_rtc_time_us());
+  return left_us <= static_cast<int64_t>(MIN_TIMER_MS) * 1000 ? MIN_TIMER_MS : static_cast<uint32_t>(left_us / 1000);
+}
+
 // Runs with the wake sources armed, right before PM entry. The lock-free policy fence rejects
 // any activity or vote change during the final admission; the PM wakelocks still guard the
 // physical producers.
@@ -298,14 +305,10 @@ void XR806StandbyController::attempt_standby_() {
 
   // The wake timer always runs, also on a pin wake. Its period runs on the RTC counter, which keeps
   // counting in standby, so frequent network wakes do not restart it. Only a timer wake does.
-  const uint64_t now_us = xr806_rtc_time_us();
   if (this->timer_deadline_us_ == 0)
-    this->timer_deadline_us_ = now_us + static_cast<uint64_t>(this->wake_after_ms_) * 1000;
-  const int64_t left_us = static_cast<int64_t>(this->timer_deadline_us_ - now_us);
+    this->timer_deadline_us_ = xr806_rtc_time_us() + static_cast<uint64_t>(this->wake_after_ms_) * 1000;
   const xr806_standby_config_t config{
-      .timer_ms = left_us <= static_cast<int64_t>(MIN_TIMER_MS) * 1000
-                      ? MIN_TIMER_MS
-                      : static_cast<uint32_t>(static_cast<uint64_t>(left_us) / 1000),
+      .timer_ms = this->timer_left_ms(),
       .wake_pin = this->has_wake_pin_ ? static_cast<int8_t>(this->wake_pin_) : static_cast<int8_t>(-1),
       .wake_falling = this->wake_falling_,
       .commit = &XR806StandbyController::commit_,
