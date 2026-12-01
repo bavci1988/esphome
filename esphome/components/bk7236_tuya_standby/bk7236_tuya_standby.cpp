@@ -14,6 +14,8 @@
 
 // ARMINO UART driver (driver/uart.h); in IRAM, so it may be called from the wake interrupt
 extern "C" int bk_uart_set_enable_rx(int id, bool enable);
+// ARMINO Wi-Fi (modules/wifi.h): beacons the station skips between the ones it receives while in power save
+extern "C" int bk_wifi_send_listen_interval_req(uint8_t interval);
 
 namespace esphome::bk7236_tuya_standby {
 
@@ -44,7 +46,7 @@ void BK7236TuyaStandby::loop() {
   const uint32_t now = App.get_loop_component_start_time();
   if (this->sleeping_) {
     this->standby_loops_++;
-    this->apply_standby_loop_interval_();
+    this->apply_standby_rates_();
     if (this->wake_requested_) {
       this->wake_requested_ = false;
       this->standby_requested_ = false;
@@ -110,11 +112,14 @@ void BK7236TuyaStandby::enter_() {
   lt_light_sleep_allow(true);
   this->sleeping_ = true;
   this->awake_loop_interval_ms_ = App.get_loop_interval();
-  this->apply_standby_loop_interval_();
+  this->apply_standby_rates_();
   this->standby_start_ms_ = millis();
   this->standby_loops_ = 0;
-  ESP_LOGD(TAG, "Standby: the CPU may sleep, Wi-Fi stays connected, MCU UART receiver off, loop every %" PRIu32 " ms%s",
-           App.get_loop_interval(), this->web_page_open_() ? LOG_STR_LITERAL(" (web page open)") : LOG_STR_LITERAL(""));
+  ESP_LOGD(TAG,
+           "Standby: the CPU may sleep, Wi-Fi stays connected, MCU UART receiver off, loop every %" PRIu32
+           " ms, DTIM %u%s",
+           App.get_loop_interval(), this->listen_interval_applied_,
+           this->web_page_open_() ? LOG_STR_LITERAL(" (web page open)") : LOG_STR_LITERAL(""));
 }
 
 bool BK7236TuyaStandby::web_page_open_() const {
@@ -122,10 +127,22 @@ bool BK7236TuyaStandby::web_page_open_() const {
   return this->web_server_ != nullptr && !this->web_server_->is_idle();
 }
 
-void BK7236TuyaStandby::apply_standby_loop_interval_() {
-  const uint32_t interval = this->web_page_open_() ? this->awake_loop_interval_ms_ : this->loop_interval_ms_;
+void BK7236TuyaStandby::apply_standby_rates_() {
+  const bool web = this->web_page_open_();
+  const uint32_t interval = web ? this->awake_loop_interval_ms_ : this->loop_interval_ms_;
   if (App.get_loop_interval() != interval)
     App.set_loop_interval(interval);
+  this->set_listen_interval_(web ? 1 : this->dtim_);
+}
+
+void BK7236TuyaStandby::set_listen_interval_(uint8_t interval) {
+  if (interval == this->listen_interval_applied_)
+    return;
+  if (bk_wifi_send_listen_interval_req(interval) != 0) {
+    ESP_LOGW(TAG, "Wi-Fi did not take listen interval %u", interval);
+    return;
+  }
+  this->listen_interval_applied_ = interval;
 }
 
 void BK7236TuyaStandby::leave_(const LogString *reason) {
@@ -133,6 +150,7 @@ void BK7236TuyaStandby::leave_(const LogString *reason) {
   this->set_mcu_rx_(true);
   this->sleeping_ = false;
   App.set_loop_interval(this->awake_loop_interval_ms_);
+  this->set_listen_interval_(1);
   ESP_LOGD(TAG, "%s after %" PRIu32 " s (%" PRIu32 " loop passes), MCU UART receiver on", LOG_STR_ARG(reason),
            (millis() - this->standby_start_ms_) / 1000, this->standby_loops_);
 }
@@ -200,9 +218,10 @@ void BK7236TuyaStandby::dump_config() {
                 "BK7236 Tuya standby:\n"
                 "  Boot hold: %" PRIu32 " s\n"
                 "  Loop interval in standby: %" PRIu32 " ms\n"
+                "  DTIM in standby: every %u.\n"
                 "  Wake input: %d\n"
                 "  MCU wake output: %d",
-                this->boot_hold_ms_ / 1000, this->loop_interval_ms_, this->wake_input_,
+                this->boot_hold_ms_ / 1000, this->loop_interval_ms_, this->dtim_, this->wake_input_,
                 this->mcu_wake_created_ ? this->mcu_wake_.get_pin() : -1);
 }
 

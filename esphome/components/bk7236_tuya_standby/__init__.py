@@ -26,6 +26,7 @@ DEPENDENCIES = ["bk72xx", "tuya", "wifi"]
 DOMAIN = "bk7236_tuya_standby"
 
 CONF_BOOT_HOLD = "boot_hold"
+CONF_DTIM = "dtim"
 CONF_LOOP_INTERVAL = "loop_interval"
 # The MCU wake line (module output) on boards whose Tuya pinout is known, used until the MCU names its own
 DEFAULT_MCU_WAKE = {"t3-u": 16}
@@ -51,6 +52,11 @@ CONFIG_SCHEMA = cv.Schema(
                 max=cv.TimePeriod(milliseconds=65535),
             ),
         ),
+        # During standby the station listens to every n-th beacon only, which ARMINO calls DTIM n; the router holds
+        # data for the module that long. As xr806: wlan: dtim for a router that sends DTIM in every beacon (the
+        # router's DTIM period is not known to the module). ARMINO then sends ARP itself so the router keeps the
+        # module's address
+        cv.Optional(CONF_DTIM, default=3): cv.int_range(min=1, max=10),
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -87,5 +93,6 @@ async def to_code(config: ConfigType) -> None:
     await cg.register_component(var, config)
     if (pin := DEFAULT_MCU_WAKE.get(CORE.config["bk72xx"][CONF_BOARD])) is not None:
         cg.add(var.set_default_mcu_wake(pin))
+    cg.add(var.set_dtim(config[CONF_DTIM]))
     if (web := CORE.config.get("web_server")) is not None:
         cg.add(var.set_web_server(await cg.get_variable(web[CONF_ID])))
