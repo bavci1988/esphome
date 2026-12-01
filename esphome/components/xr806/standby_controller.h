@@ -129,6 +129,26 @@ class XR806StandbyController final : public Component {
   bool external_sync_required_{false};
   bool require_uart_participant_{false};
   bool stay_connected_{false};
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+  // Where the time awake goes: millis() of each step after a wake, 0 until it is reached.
+  struct AwakeMarks {
+    uint32_t wake;
+    uint32_t resumed;
+    uint32_t synced;
+    uint32_t requested;
+    uint32_t idle;
+    uint32_t attempt;
+    uint32_t commit;
+    uint32_t suspend;
+    uint32_t attempts;
+  };
+  void mark_first_(uint32_t &mark) const {
+    if (this->awake_.wake != 0 && mark == 0)
+      mark = millis();
+  }
+  void log_awake_() const;
+  AwakeMarks awake_{};
+#endif
   bool busy_{false};
   uint32_t request_since_ms_{0};
   uint32_t preflight_since_ms_{0};

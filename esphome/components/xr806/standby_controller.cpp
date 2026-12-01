@@ -213,6 +213,15 @@ void XR806StandbyController::loop() {
   constexpr uint32_t owned_by_coordinator =
       XR806LowPowerPolicy::SCHEDULER_BUSY | XR806LowPowerPolicy::WAKE_NOT_READY | XR806LowPowerPolicy::NOT_REQUESTED;
   const bool all_owners_idle = (blockers & ~owned_by_coordinator) == 0;
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+  if ((blockers & XR806LowPowerPolicy::MCU_UNSYNCED) == 0)
+    this->mark_first_(this->awake_.synced);
+  if (p.standby_requested()) {
+    this->mark_first_(this->awake_.requested);
+    if (all_owners_idle)
+      this->mark_first_(this->awake_.idle);
+  }
+#endif
   if (this->state_.due(now, p.generation(), p.standby_requested(), all_owners_idle))
     this->attempt_standby_();
 }
@@ -247,6 +256,9 @@ bool XR806StandbyController::commit_(void *arg) {
     return false;
   // Nothing can refuse standby from here on.
   auto *self = static_cast<XR806StandbyController *>(arg);
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+  self->awake_.commit = millis();  // the last attempt counts
+#endif
   for (size_t i = 0; i < self->participant_count_; ++i)
     self->participants_[i]->standby_committing();
 #ifdef USE_LOGGER
@@ -261,12 +273,19 @@ bool XR806StandbyController::commit_(void *arg) {
   // handing the connection to the firmware above takes long enough for the driver's timer to start again.
   keepalive_offload_wait_for_driver();
 #endif
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+  self->awake_.suspend = millis();
+#endif
   return true;
 }
 
 void XR806StandbyController::attempt_standby_() {
   if (this->busy_)
     return;
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+  this->mark_first_(this->awake_.attempt);
+  ++this->awake_.attempts;
+#endif
   // Right after asking to sleep the MCU may still hold its wake line for a moment. Wait one more quiet
   // interval instead of refusing, which would withdraw the MCU's consent until it is active again.
   if (this->wake_input_active_()) {
@@ -321,8 +340,13 @@ void XR806StandbyController::attempt_standby_() {
     result = xr806_standby_enter(&config);
   }
 #ifdef USE_XR806_WLAN_SLEEP_DIAG
-  if (result.status == XR806_STANDBY_ENTERED)
+  if (result.status == XR806_STANDBY_ENTERED) {
+    const uint32_t woke_ms = millis();
     wlan_sleep_diag::after_wake(result.pm_return, result.event);
+    this->log_awake_();
+    this->awake_ = AwakeMarks{};
+    this->awake_.wake = woke_ms;
+  }
 #endif
   p.end_commit();
   p.set_scheduler_idle(false);
@@ -390,6 +414,22 @@ void XR806StandbyController::report_failure_() {
   this->status_set_warning();
 }
 
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+// The steps of the time awake before the standby that just ended, in ms after the wake before it (-1: not reached).
+// The diagnostic lines printed after a wake are part of it.
+void XR806StandbyController::log_awake_() const {
+  const AwakeMarks &m = this->awake_;
+  if (m.wake == 0 || m.suspend == 0)
+    return;  // the first standby after boot
+  const auto at = [&m](uint32_t mark) { return mark == 0 ? -1 : static_cast<int>(mark - m.wake); };
+  ESP_LOGI(TAG,
+           "Awake %d ms before this standby: resumed %d, MCU synced %d, sleep requested %d, services idle %d, "
+           "first attempt %d (%" PRIu32 " attempts), last commit %d",
+           at(m.suspend), at(m.resumed), at(m.synced), at(m.requested), at(m.idle), at(m.attempt), m.attempts,
+           at(m.commit));
+}
+
+#endif
 void XR806StandbyController::resumed_(int pm_return, uint32_t event) {
   auto &p = lowpower_policy();
   const int wake_io = this->has_wake_pin_ ? static_cast<int>(this->wake_pin_) - XR806_WAKE_PIN_FIRST : -1;
@@ -444,6 +484,9 @@ void XR806StandbyController::resumed_(int pm_return, uint32_t event) {
     this->timer_deadline_us_ = 0;
   for (size_t i = 0; i < this->participant_count_; ++i)
     this->participants_[i]->standby_resumed(resume);
+#ifdef USE_XR806_WLAN_SLEEP_DIAG
+  this->mark_first_(this->awake_.resumed);
+#endif
   // With the link kept up every received packet ends a standby; keep those wakes out of the INFO log.
   if (expected && this->stay_connected_) {
     ESP_LOGV(TAG, "Standby PM return=%d event=0x%08" PRIx32, pm_return, event);
