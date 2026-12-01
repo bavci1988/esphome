@@ -490,14 +490,23 @@ TEST_F(TuyaLowPowerSleep, VersionZeroWakeWithTheNetworkKeptSendsNoNetworkState) 
   this->host_.keeps_network = true;
   this->sync_version_zero_(V0_SLEEP_PRODUCT);
   this->receive_(6000, {0x00, 0x38, {0x00}});
-  EXPECT_FALSE(this->tuya_.low_power_prepare_for_standby());
-  this->tuya_.low_power_standby_cancelled();
+  // With the network kept, CMD12/01 follows the consent at once, and the first standby attempt goes ahead
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x00}, {0x12, 0x01}}));
   EXPECT_TRUE(this->tuya_.low_power_prepare_for_standby());
-  this->sent_();
   this->tuya_.low_power_standby_resumed(true, true);
   EXPECT_EQ(this->sent_(), (Frames{{0x12, 0x00}}));
   this->host_.standby = false;
   EXPECT_TRUE(this->network_interval_(6100).empty());
+}
+
+TEST_F(TuyaLowPowerSleep, VersionZeroSleepRequestEndsTheWakeGuardWithTheNetworkKept) {
+  this->host_.keeps_network = true;
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  EXPECT_FALSE(this->host_.synchronized);  // Wake guard after the network state
+  this->receive_(1000, {0x00, 0x38, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x00}, {0x12, 0x01}}));
+  EXPECT_TRUE(this->host_.standby);
+  EXPECT_TRUE(this->tuya_.low_power_prepare_for_standby());
 }
 
 TEST_F(TuyaLowPowerSleep, VersionZeroMcuTrafficEndsTheConsent) {
