@@ -2,7 +2,7 @@
 
 import esphome.config_validation as cv
 
-# GPIO numbers: PAx is x, PBx is 32 + x. As in the native XR806 port: the code runs from the
+# GPIO numbers: PAx is x, PBx is 32 + x. The code runs from the
 # flash on PB2/PB3/PB5/PB6/PB7 (PB4 is free; the original WXU firmware drives it as the MCU
 # wake output), and PA23 selects the boot/test mode.
 _RESERVED = {
