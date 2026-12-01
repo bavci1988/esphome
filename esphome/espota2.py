@@ -38,8 +38,7 @@ DEFAULT_OTA_PORTS: dict[str, int] = {
     PLATFORM_BK72XX: 8892,
     PLATFORM_LN882X: 8820,
     PLATFORM_RTL87XX: 8892,
-    # the port of the native XR806 port, so that a device keeps it when it moves to LibreTiny
-    PLATFORM_XR806: 3232,
+    PLATFORM_XR806: 8892,
     PLATFORM_HOST: 8082,
 }
 
