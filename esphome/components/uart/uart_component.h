@@ -13,7 +13,7 @@
 #endif
 
 // Platforms whose UARTs apply changed settings with load_settings()
-#if defined(USE_ESP8266) || defined(USE_ESP32) || defined(USE_ZEPHYR)
+#if defined(USE_ESP8266) || defined(USE_ESP32) || defined(USE_ZEPHYR) || defined(USE_LIBRETINY)
 #define USE_UART_LOAD_SETTINGS
 #endif
 
