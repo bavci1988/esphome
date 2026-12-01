@@ -44,6 +44,7 @@ void BK7236TuyaStandby::loop() {
   const uint32_t now = App.get_loop_component_start_time();
   if (this->sleeping_) {
     this->standby_loops_++;
+    this->apply_standby_loop_interval_();
     if (this->wake_requested_) {
       this->wake_requested_ = false;
       this->standby_requested_ = false;
@@ -109,11 +110,22 @@ void BK7236TuyaStandby::enter_() {
   lt_light_sleep_allow(true);
   this->sleeping_ = true;
   this->awake_loop_interval_ms_ = App.get_loop_interval();
-  App.set_loop_interval(this->loop_interval_ms_);
+  this->apply_standby_loop_interval_();
   this->standby_start_ms_ = millis();
   this->standby_loops_ = 0;
-  ESP_LOGD(TAG, "Standby: the CPU may sleep, Wi-Fi stays connected, MCU UART receiver off, loop every %" PRIu32 " ms",
-           this->loop_interval_ms_);
+  ESP_LOGD(TAG, "Standby: the CPU may sleep, Wi-Fi stays connected, MCU UART receiver off, loop every %" PRIu32 " ms%s",
+           App.get_loop_interval(), this->web_page_open_() ? LOG_STR_LITERAL(" (web page open)") : LOG_STR_LITERAL(""));
+}
+
+bool BK7236TuyaStandby::web_page_open_() const {
+  // The web server loops only while a page holds its event stream; it sends the entity states a few per pass
+  return this->web_server_ != nullptr && !this->web_server_->is_idle();
+}
+
+void BK7236TuyaStandby::apply_standby_loop_interval_() {
+  const uint32_t interval = this->web_page_open_() ? this->awake_loop_interval_ms_ : this->loop_interval_ms_;
+  if (App.get_loop_interval() != interval)
+    App.set_loop_interval(interval);
 }
 
 void BK7236TuyaStandby::leave_(const LogString *reason) {

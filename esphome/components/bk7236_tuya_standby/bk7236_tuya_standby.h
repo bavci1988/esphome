@@ -28,6 +28,7 @@ class BK7236TuyaStandby final : public Component, public tuya::TuyaLowPowerHost 
   }
 
   void set_default_mcu_wake(int8_t pin) { this->default_mcu_wake_ = pin; }
+  void set_web_server(Component *web_server) { this->web_server_ = web_server; }
 
   void setup() override;
   void loop() override;
@@ -66,9 +67,13 @@ class BK7236TuyaStandby final : public Component, public tuya::TuyaLowPowerHost 
   void set_mcu_wake_(int8_t pin, bool active_high);
   void enter_();
   void leave_(const LogString *reason);
+  /// Slow loop in standby, the normal rate while a web page is open
+  void apply_standby_loop_interval_();
+  bool web_page_open_() const;
 
   tuya::TuyaUART *tuya_;
   uart::LibreTinyUARTComponent *uart_;
+  Component *web_server_{nullptr};
   uint32_t boot_hold_ms_;
   uint32_t loop_interval_ms_;
   uint32_t awake_loop_interval_ms_{0};
