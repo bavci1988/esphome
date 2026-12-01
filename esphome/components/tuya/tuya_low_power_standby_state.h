@@ -56,6 +56,12 @@ class TuyaLowPowerStandbyState {
     this->deferred_ = true;
   }
 
+  /// CMD12/01 went out right after the consent, so the first standby attempt may go ahead.
+  void notification_sent_with_consent() {
+    if (this->requested_)
+      this->notified_ = true;
+  }
+
   /// The platform declined a standby attempt. The first decline after CMD12/01 is the intended one; true when a
   /// later one needs CMD12/00 to tell the MCU that the module stays awake.
   /// keep_consent: the network stays connected during standby. The MCU sleeps under its consent anyway, so a later

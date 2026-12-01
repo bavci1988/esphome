@@ -235,6 +235,15 @@ void TuyaUART::handle_low_power_sleep_request_(const uint8_t *data, size_t len) 
       this->lp_network_status_ = 0xFF;
     }
   }
+  // With the network kept connected, the MCU's sleep request ends the wake guard. A report it still has (the HC32
+  // can send CMD38 before a delayed DP report) wakes the module through the MCU's own wake line, like any report
+  // during a standby. With a parked network the guard stays: the MCU gets the network state again first.
+  if (!this->lp_v3_ && this->lp_host_ != nullptr && this->lp_host_->standby_keeps_network() &&
+      now - this->lp_wake_guard_ms_ < LP_WAKE_GUARD_MS) {
+    ESP_LOGV(LP_TAG, "Sleep request ends the wake guard after %u ms",
+             static_cast<unsigned>(now - this->lp_wake_guard_ms_));
+    this->lp_wake_guard_ms_ = now - LP_WAKE_GUARD_MS;
+  }
   // The frame's first byte already ended a consent or a preflight; just after a preflight it is busy
   if (now - this->lp_cmd38_cooldown_ms_ < LP_SLEEP_COOLDOWN_MS) {
     this->send_low_power_direct_(LP_V0_SLEEP_CMD, {0x00, LP_V0_BUSY});
@@ -272,11 +281,24 @@ void TuyaUART::send_low_power_consent_(uint8_t command, uint8_t subcommand) {
   }
   this->lp_cmd38_deferred_ = false;
   this->send_low_power_direct_(command, {subcommand, 0x00});
-  if (this->flush_low_power_()) {
-    this->lp_host_->request_standby(true);
-  } else {
+  if (!this->flush_low_power_()) {
     this->fail_low_power_transport_(LOG_STR("MCU UART flush failed"));
+    this->update_low_power_sleep_lock_();
+    return;
   }
+  if (!this->lp_v3_ && this->lp_host_->standby_keeps_network()) {
+    // With the network kept connected, the standby follows the consent without another wait, so CMD12/01 goes out
+    // now, as the original firmware sends it right after 38 00 00; the first standby attempt can then go ahead.
+    // Without it, the attempt that sends CMD12/01 is declined so the UART drains first.
+    this->send_low_power_direct_(LP_V0_SLEEP_NOTICE_CMD, {0x01});
+    if (!this->flush_low_power_()) {
+      this->fail_low_power_transport_(LOG_STR("MCU UART flush failed"));
+      this->update_low_power_sleep_lock_();
+      return;
+    }
+    this->lp_standby_.notification_sent_with_consent();
+  }
+  this->lp_host_->request_standby(true);
   this->update_low_power_sleep_lock_();
 }
 
