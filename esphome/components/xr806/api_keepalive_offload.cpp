@@ -112,7 +112,7 @@ static constexpr uint32_t PEER_PING_LIMIT_MS = 17000;
 // so its ping comes one to two intervals after the last frame.
 static constexpr uint32_t PEER_IDLE_PING_MS = 20000;
 static constexpr uint32_t PERIOD_SLACK_MS = 1000;
-// The WLAN driver refused to suspend right after the host sent the held frames; wait this long after such a burst.
+// The WLAN driver refused to suspend right after the host sent many held frames; wait this long after such a burst.
 static constexpr uint32_t SETTLE_MS = 2000;
 // How long one standby attempt waits for the driver's stay-awake timer (wlan_driver_stay_awake()), which runs for
 // about 350 ms here.
@@ -570,7 +570,9 @@ void XR806APIKeepaliveOffload::disarm(const XR806StandbyResume *event) {
   } else if (xr806_offload_advance(this->fd_, sent * this->frame_len_) != 0) {
     this->close_("lwIP could not take over the sequence numbers");
   } else if (this->send_unsent_(sent)) {
-    this->burst_ms_ = millis();
+    // After a planned wake the host sends only the spare frame; the driver's stay-awake wait covers that.
+    if (this->frame_count_ - sent > 1)
+      this->burst_ms_ = millis();
     this->await_peer_message_();
     ESP_LOGD(TAG, "Resynced: lwIP sequence +%" PRIu32 " bytes, %" PRIu32 " held frames sent by the host",
              sent * this->frame_len_, this->frame_count_ - sent);
