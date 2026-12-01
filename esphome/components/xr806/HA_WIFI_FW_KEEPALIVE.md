@@ -47,8 +47,8 @@ Requirements, checked when the configuration is validated:
 
 The WLAN firmware sends frames until 40 seconds before `wake_after`. Home Assistant then pings on its 20-second
 grid, and that ping wakes the CPU. With `ping_interval: 10s` and `wake_after: 270s` the firmware sends 23 frames
-and the device sleeps about 254 seconds at a time. On a TRV16 it is then awake for about 6.4 seconds, 2.5 % of the
-time.
+and the device sleeps about 258 seconds at a time. On a TRV16 it is then awake for about 1.2 seconds per cycle,
+0.5 % of the time, with the settings below.
 
 A wake by Home Assistant, a browser or OTA does not move the planned wake: the next frame list only covers the
 time left until it, so the MCU is still read about every `wake_after`.
@@ -59,6 +59,41 @@ wakes when the list ends.
 
 A `ping_interval` of 10 seconds is the recommended value. With 12 seconds the CPU usually has to send one more
 `PingResponse` and wait two seconds before every standby, which costs more than the two frames it saves.
+
+## Shorter time awake
+
+Most of the time awake is spent waiting, not working: after a planned wake the device has read the WLAN firmware,
+sent the spare frame, read the MCU and quieted its services in about 0.6 seconds. Two settings outside this option
+help:
+
+```yaml
+wifi:
+  post_connect_roaming: false  # one access point: no scan for a better one after connecting
+xr806:
+  standby:
+    min_awake_time: 1s         # the shortest time awake after a wake; the default is 5s
+```
+
+- With `post_connect_roaming` left on, ESPHome scans up to three times after each connection. The WLAN driver
+  stays awake for a while after a scan, so the next one or two standby attempts are refused, and each refusal costs
+  about a second.
+- `min_awake_time` is the lower limit of every cycle; 1 second is the smallest value accepted. It doubles for
+  every unexpected wake in a row, so a short value does not let the device fall asleep during a burst of traffic.
+
+## Measuring where the time goes
+
+`diagnose_wlan_sleep: true` under `xr806:` logs the state of the WLAN core around every standby and, from the
+second standby on, where the time awake went:
+
+```
+[I][xr806.standby]: Awake 1176 ms before this standby: resumed 112, MCU synced 271, sleep requested 342,
+                    services idle 563, first attempt 1073 (1 attempts), last commit 1073
+```
+
+The numbers are milliseconds after the wake: until the WLAN firmware was read and the held frames were sent
+(`resumed`), until the MCU was read (`MCU synced`), until the MCU asked to sleep, until all services were idle,
+until the first and the last standby attempt. More than one attempt means an attempt was postponed. The diagnostic
+lines themselves cost about 100 ms per cycle; turn the option off for battery measurements.
 
 ## Safety net
 
