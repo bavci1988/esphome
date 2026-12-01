@@ -20,8 +20,9 @@ namespace esphome::bk7236_tuya_standby {
 /// standby; the Tuya hub then tells the MCU that the module is awake.
 class BK7236TuyaStandby final : public Component, public tuya::TuyaLowPowerHost {
  public:
-  BK7236TuyaStandby(tuya::TuyaUART *tuya, uart::LibreTinyUARTComponent *uart, uint32_t boot_hold_ms)
-      : tuya_(tuya), uart_(uart), boot_hold_ms_(boot_hold_ms) {
+  BK7236TuyaStandby(tuya::TuyaUART *tuya, uart::LibreTinyUARTComponent *uart, uint32_t boot_hold_ms,
+                    uint32_t loop_interval_ms)
+      : tuya_(tuya), uart_(uart), boot_hold_ms_(boot_hold_ms), loop_interval_ms_(loop_interval_ms) {
     // Before the hub's setup(), which already asks for the host
     tuya->set_low_power_host(this);
   }
@@ -64,11 +65,15 @@ class BK7236TuyaStandby final : public Component, public tuya::TuyaLowPowerHost 
   static int map_wake_line(int gpio);
   void set_mcu_wake_(int8_t pin, bool active_high);
   void enter_();
-  void leave_();
+  void leave_(const LogString *reason);
 
   tuya::TuyaUART *tuya_;
   uart::LibreTinyUARTComponent *uart_;
   uint32_t boot_hold_ms_;
+  uint32_t loop_interval_ms_;
+  uint32_t awake_loop_interval_ms_{0};
+  uint32_t standby_start_ms_{0};
+  uint32_t standby_loops_{0};
   uint32_t next_attempt_ms_{0};
   libretiny::ArduinoInternalGPIOPin wake_in_;
   libretiny::ArduinoInternalGPIOPin mcu_wake_;

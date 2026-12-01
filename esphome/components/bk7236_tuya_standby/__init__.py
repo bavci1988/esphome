@@ -26,6 +26,7 @@ DEPENDENCIES = ["bk72xx", "tuya", "wifi"]
 DOMAIN = "bk7236_tuya_standby"
 
 CONF_BOOT_HOLD = "boot_hold"
+CONF_LOOP_INTERVAL = "loop_interval"
 # The MCU wake line (module output) on boards whose Tuya pinout is known, used until the MCU names its own
 DEFAULT_MCU_WAKE = {"t3-u": 16}
 CONF_TUYA_ID = "tuya_id"
@@ -41,6 +42,14 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(
             CONF_BOOT_HOLD, default="60s"
         ): cv.positive_time_period_milliseconds,
+        # Main loop interval during standby; network data and the MCU's wake interrupt wake the loop at once
+        cv.Optional(CONF_LOOP_INTERVAL, default="1s"): cv.All(
+            cv.positive_time_period_milliseconds,
+            cv.Range(
+                min=cv.TimePeriod(milliseconds=16),
+                max=cv.TimePeriod(milliseconds=65535),
+            ),
+        ),
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -71,7 +80,9 @@ async def to_code(config: ConfigType) -> None:
     hub = await cg.get_variable(config[CONF_TUYA_ID])
     # The MCU's UART: its receiver is switched off while the MCU sleeps
     bus = await cg.get_variable(CORE.config["tuya"][CONF_UART_ID])
-    var = cg.new_Pvariable(config[CONF_ID], hub, bus, config[CONF_BOOT_HOLD])
+    var = cg.new_Pvariable(
+        config[CONF_ID], hub, bus, config[CONF_BOOT_HOLD], config[CONF_LOOP_INTERVAL]
+    )
     await cg.register_component(var, config)
     if (pin := DEFAULT_MCU_WAKE.get(CORE.config["bk72xx"][CONF_BOARD])) is not None:
         cg.add(var.set_default_mcu_wake(pin))

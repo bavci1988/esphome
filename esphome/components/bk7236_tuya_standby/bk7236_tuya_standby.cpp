@@ -43,16 +43,12 @@ void BK7236TuyaStandby::setup() {
 void BK7236TuyaStandby::loop() {
   const uint32_t now = App.get_loop_component_start_time();
   if (this->sleeping_) {
+    this->standby_loops_++;
     if (this->wake_requested_) {
       this->wake_requested_ = false;
       this->standby_requested_ = false;
-      this->leave_();
-      ESP_LOGD(TAG, "MCU woke the module, MCU UART receiver on");
+      this->leave_(LOG_STR("MCU woke the module"));
       this->tuya_->low_power_standby_resumed(true, true, false);
-    } else if (!this->standby_requested_) {
-      // The hub ended the standby itself (a command for the MCU, an update, ...)
-      this->leave_();
-      ESP_LOGD(TAG, "Standby ended by the Tuya hub, MCU UART receiver on");
     }
     return;
   }
@@ -82,6 +78,8 @@ void BK7236TuyaStandby::wake_isr(BK7236TuyaStandby *arg) {
   arg->wake_requested_ = true;
   // The MCU sends right after its wake pulse, before the main loop runs
   arg->set_mcu_rx_(true);
+  // The main loop may sleep for the standby loop interval
+  App.wake_loop_any_context();
 }
 
 void BK7236TuyaStandby::set_mcu_rx_(bool enable) {
@@ -93,9 +91,16 @@ void BK7236TuyaStandby::set_mcu_rx_(bool enable) {
 
 void BK7236TuyaStandby::request_standby(bool requested) {
   this->standby_requested_ = requested;
-  // The hub ends the standby to send to the MCU; its answer must not find the receiver off
-  if (!requested)
+  if (requested)
+    return;
+  // The hub ends the standby to send to the MCU (a command, an update, ...). Leave at once: its wake pulse and
+  // the command after it are timed by the main loop, which must run at the normal rate again, and the MCU's
+  // answer must not find the receiver off
+  if (this->sleeping_) {
+    this->leave_(LOG_STR("Standby ended by the Tuya hub"));
+  } else {
     this->set_mcu_rx_(true);
+  }
 }
 
 void BK7236TuyaStandby::enter_() {
@@ -103,13 +108,21 @@ void BK7236TuyaStandby::enter_() {
   this->set_mcu_rx_(false);
   lt_light_sleep_allow(true);
   this->sleeping_ = true;
-  ESP_LOGD(TAG, "Standby: the CPU may sleep, Wi-Fi stays connected, MCU UART receiver off");
+  this->awake_loop_interval_ms_ = App.get_loop_interval();
+  App.set_loop_interval(this->loop_interval_ms_);
+  this->standby_start_ms_ = millis();
+  this->standby_loops_ = 0;
+  ESP_LOGD(TAG, "Standby: the CPU may sleep, Wi-Fi stays connected, MCU UART receiver off, loop every %" PRIu32 " ms",
+           this->loop_interval_ms_);
 }
 
-void BK7236TuyaStandby::leave_() {
+void BK7236TuyaStandby::leave_(const LogString *reason) {
   lt_light_sleep_allow(false);
   this->set_mcu_rx_(true);
   this->sleeping_ = false;
+  App.set_loop_interval(this->awake_loop_interval_ms_);
+  ESP_LOGD(TAG, "%s after %" PRIu32 " s (%" PRIu32 " loop passes), MCU UART receiver on", LOG_STR_ARG(reason),
+           (millis() - this->standby_start_ms_) / 1000, this->standby_loops_);
 }
 
 bool BK7236TuyaStandby::ota_busy() const {
@@ -174,9 +187,10 @@ void BK7236TuyaStandby::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "BK7236 Tuya standby:\n"
                 "  Boot hold: %" PRIu32 " s\n"
+                "  Loop interval in standby: %" PRIu32 " ms\n"
                 "  Wake input: %d\n"
                 "  MCU wake output: %d",
-                this->boot_hold_ms_ / 1000, this->wake_input_,
+                this->boot_hold_ms_ / 1000, this->loop_interval_ms_, this->wake_input_,
                 this->mcu_wake_created_ ? this->mcu_wake_.get_pin() : -1);
 }
 
