@@ -64,7 +64,7 @@ StandbyMDNS = ns.class_("StandbyMDNS", cg.Component)
 StandbyOTAGuard = ns.class_("StandbyOTAGuard", cg.Component)
 
 
-def _time_range(minimum: cv.TimePeriod, maximum: cv.TimePeriod):
+def _time_range(minimum: cv.TimePeriod, maximum: cv.TimePeriod) -> cv.All:
     return cv.All(
         cv.positive_time_period_milliseconds, cv.Range(min=minimum, max=maximum)
     )

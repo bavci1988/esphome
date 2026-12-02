@@ -341,9 +341,11 @@ void StandbyController::attempt_standby_() {
   p.set_scheduler_idle(false);
   p.set_wake_source_ready(false);
   p.request_standby(false);
+  // The loop's timestamp is from before the sleep
+  const uint32_t now = millis();
 
   if (status == LT_SLEEP_OK || (status == LT_SLEEP_REFUSED && this->committed_)) {
-    this->resumed_(status != LT_SLEEP_OK, reason);
+    this->resumed_(now, status != LT_SLEEP_OK, reason);
     this->busy_ = false;
     return;
   }
@@ -352,15 +354,15 @@ void StandbyController::attempt_standby_() {
     case LT_SLEEP_PIN_BUSY:
       // The MCU raised its wake line at the last moment, or the pin is used otherwise
       ESP_LOGD(TAG, "Wake pin busy or already active; standby postponed");
-      this->state_.not_entered(millis());
+      this->state_.not_entered(now);
       break;
     case LT_SLEEP_REFUSED:
       // Activity at the last moment
-      this->state_.not_entered(millis());
+      this->state_.not_entered(now);
       break;
     default:
       ESP_LOGE(TAG, "Standby failed (%d)", static_cast<int>(status));
-      this->state_.finished(millis(), false);
+      this->state_.finished(now, false);
       this->report_failure_();
       break;
   }
@@ -373,15 +375,15 @@ void StandbyController::report_failure_() {
   this->status_set_warning();
 }
 
-void StandbyController::resumed_(bool refused, uint32_t reason) {
+void StandbyController::resumed_(uint32_t now, bool refused, uint32_t reason) {
   auto &p = standby_policy();
   const bool expected = StandbyState::expected_wake(refused, reason, this->has_wake_pin(), this->stay_connected_);
   if (refused && !expected) {
     // The SDK did not let the chip sleep, e.g. a sleep lock was still held
-    if (this->state_.pm_refused(millis()))
+    if (this->state_.pm_refused(now))
       this->report_failure_();
   } else {
-    this->state_.finished(millis(), expected);
+    this->state_.finished(now, expected);
     if (expected) {
       this->status_clear_warning();
     } else {

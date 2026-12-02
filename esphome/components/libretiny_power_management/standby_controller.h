@@ -109,7 +109,7 @@ class StandbyController final : public power_management::PowerManagementComponen
   void attempt_standby_();
   void cancel_prepared_(size_t prepared);
   bool is_any_transport_unowned_() const;
-  void resumed_(bool refused, uint32_t reason);
+  void resumed_(uint32_t now, bool refused, uint32_t reason);
   void report_failure_();
   void set_auto_standby_(bool standby);
 

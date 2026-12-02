@@ -7,7 +7,7 @@
 
 namespace esphome::libretiny_power_management {
 
-class StandbyState {
+class StandbyState final {
  public:
   // Wake reasons, the same bits as LT_WAKE_* in LibreTiny's lt_sleep.h
   static constexpr uint32_t WAKE_TIMER = 1u << 0;

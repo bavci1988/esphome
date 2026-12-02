@@ -7,7 +7,7 @@
 
 namespace esphome::libretiny_power_management {
 
-class StandbyPolicy {
+class StandbyPolicy final {
  public:
   enum Blocker : uint32_t {
     UART_BUSY = 1u << 0,
