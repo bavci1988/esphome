@@ -58,13 +58,13 @@ static bool drain_log_uart(uint32_t bytes = LOG_UART_QUEUED_BYTES_MAX) {
 StandbyController *standby_controller() { return active_controller; }
 
 bool StandbyController::register_participant(StandbyParticipant *participant) {
-  if (participant == nullptr || this->busy_ || this->participant_count_ >= MAX_PARTICIPANTS)
+  if (participant == nullptr || this->busy_ || this->participants_.size() >= this->participants_.capacity())
     return false;
-  for (size_t i = 0; i < this->participant_count_; ++i) {
+  for (size_t i = 0; i < this->participants_.size(); ++i) {
     if (this->participants_[i] == participant)
       return false;
   }
-  this->participants_[this->participant_count_++] = participant;
+  this->participants_.push_back(participant);
   return true;
 }
 
@@ -158,7 +158,7 @@ void StandbyController::dump_config() {
 bool StandbyController::is_any_transport_unowned_() const {
   if (!this->require_uart_participant_)
     return false;
-  for (size_t i = 0; i < this->participant_count_; ++i) {
+  for (size_t i = 0; i < this->participants_.size(); ++i) {
     if (this->participants_[i]->owns_uart())
       return false;
   }
@@ -170,7 +170,7 @@ bool StandbyController::may_quiesce() const {
     return false;
   const uint32_t required = SERVICES & ~this->absent_services_;
   uint32_t registered = 0;
-  for (size_t i = 0; i < this->participant_count_; ++i) {
+  for (size_t i = 0; i < this->participants_.size(); ++i) {
     registered |= this->participants_[i]->owned_services();
     if (!this->participants_[i]->may_quiesce())
       return false;
@@ -216,7 +216,7 @@ void StandbyController::loop_enter_mode_(uint32_t now) {
   }
   // Services cannot release their votes if the preflight runs only after every vote is already idle
   const bool draining = p.standby_requested() || this->preflight_requested_;
-  for (size_t i = 0; i < this->participant_count_; ++i)
+  for (size_t i = 0; i < this->participants_.size(); ++i)
     this->participants_[i]->standby_preflight(draining);
   const bool all_owners_idle = (p.blockers() & ~OWNED_BY_COORDINATOR) == 0;
   if (this->state_.due(now, p.generation(), p.standby_requested(), all_owners_idle))
@@ -226,7 +226,7 @@ void StandbyController::loop_enter_mode_(uint32_t now) {
 void StandbyController::loop_auto_mode_(uint32_t now) {
   auto &p = standby_policy();
   const bool requested = p.standby_requested();
-  for (size_t i = 0; i < this->participant_count_; ++i)
+  for (size_t i = 0; i < this->participants_.size(); ++i)
     this->participants_[i]->standby_preflight(requested || this->preflight_requested_);
   const uint32_t blockers = p.blockers();
   if (this->auto_sleeping_) {
@@ -251,7 +251,7 @@ void StandbyController::loop_auto_mode_(uint32_t now) {
 void StandbyController::attempt_auto_standby_() {
   size_t prepared = 0;
   bool ready = true;
-  for (size_t i = 0; i < this->participant_count_ && ready; ++i) {
+  for (size_t i = 0; i < this->participants_.size() && ready; ++i) {
     ++prepared;
     ready = this->participants_[i]->prepare_for_standby();
   }
@@ -260,7 +260,7 @@ void StandbyController::attempt_auto_standby_() {
     this->state_.postpone();
     return;
   }
-  for (size_t i = 0; i < this->participant_count_; ++i)
+  for (size_t i = 0; i < this->participants_.size(); ++i)
     this->participants_[i]->standby_committing();
   this->wake_pending_ = false;
   lt_light_sleep_allow(true);
@@ -286,7 +286,7 @@ void StandbyController::leave_auto_standby_(bool woken) {
   resume.reason = StandbyState::WAKE_PIN;
   resume.expected_source = true;
   resume.wake_gpio = true;
-  for (size_t i = 0; i < this->participant_count_; ++i)
+  for (size_t i = 0; i < this->participants_.size(); ++i)
     this->participants_[i]->standby_resumed(resume);
   ESP_LOGD(TAG, "Standby ended by the wake input");
 }
@@ -333,13 +333,13 @@ bool StandbyController::commit_(void *arg) {
   // Nothing can refuse standby from here on, except the SDK itself
   auto *self = static_cast<StandbyController *>(arg);
   self->committed_ = true;
-  for (size_t i = 0; i < self->participant_count_; ++i)
+  for (size_t i = 0; i < self->participants_.size(); ++i)
     self->participants_[i]->standby_committing();
 #ifdef USE_LOGGER
   // A participant may have logged above; give that line time to leave the UART
   (void) drain_log_uart();
 #endif
-  for (size_t i = 0; i < self->participant_count_; ++i)
+  for (size_t i = 0; i < self->participants_.size(); ++i)
     self->participants_[i]->standby_last_step();
   return true;
 }
@@ -353,7 +353,7 @@ void StandbyController::attempt_standby_() {
   const uint32_t before_clients = p.generation();
   size_t prepared = 0;
   bool ready = true;
-  for (size_t i = 0; i < this->participant_count_ && ready; ++i) {
+  for (size_t i = 0; i < this->participants_.size() && ready; ++i) {
     // A protocol participant may queue its own last message, then return false until it has been sent
     ++prepared;
     ready = this->participants_[i]->prepare_for_standby();
@@ -472,7 +472,7 @@ void StandbyController::resumed_(uint32_t now, bool refused, uint32_t reason) {
   resume.wake_gpio = (reason & StandbyState::WAKE_PIN) != 0;
   resume.wake_wlan = (reason & StandbyState::WAKE_WIFI) != 0;
   if (resume.wake_wlan && !resume.wake_timer) {
-    for (size_t i = 0; i < this->participant_count_; ++i) {
+    for (size_t i = 0; i < this->participants_.size(); ++i) {
       if (this->participants_[i]->planned_wake()) {
         resume.wake_timer = true;
         ESP_LOGD(TAG, "Planned wake by the network");
@@ -482,7 +482,7 @@ void StandbyController::resumed_(uint32_t now, bool refused, uint32_t reason) {
   }
   if (resume.wake_timer)
     this->timer_running_ = false;
-  for (size_t i = 0; i < this->participant_count_; ++i)
+  for (size_t i = 0; i < this->participants_.size(); ++i)
     this->participants_[i]->standby_resumed(resume);
   // With the link kept up every received packet ends a standby; keep those wakes out of the INFO log
   if (expected && this->stay_connected_) {
