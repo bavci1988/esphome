@@ -1257,6 +1257,17 @@ def request_wifi_scan_results_lock() -> None:
     CORE.data[SCAN_RESULTS_LOCK_KEY] = True
 
 
+def configured_power_save_mode() -> str | None:
+    """Return the station's power_save_mode, for final validation.
+
+    None without wifi, or on a platform that has no default and none was set. This is the configured mode;
+    force_power_save_off() may still keep the station out of power save.
+    """
+    if (config := fv.full_config.get().get(DOMAIN)) is None:
+        return None
+    return config.get(CONF_POWER_SAVE_MODE)
+
+
 def force_power_save_off(reason: str) -> None:
     """Keep the station out of WiFi power save regardless of power_save_mode.
 
