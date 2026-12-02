@@ -69,7 +69,7 @@ bool StandbyAPI::prepare_for_standby() {
 
 void StandbyAPI::standby_committing() {
   if (this->offload_ != nullptr)
-    this->offload_->arm(standby_controller()->timer_left_ms());
+    this->offload_->arm(standby_controller()->sleep_timer_left_ms());
 }
 
 void StandbyAPI::standby_cancelled() {
