@@ -368,7 +368,9 @@ async def to_code(config: ConfigType) -> None:
                 keepalive[CONF_PING_INTERVAL].total_seconds,
                 keepalive[CONF_HOST_SLEEP],
             )
-            await _participant("xr806_wlan_fw_swap.h", keepalive[CONF_FIRMWARE_ID])
+            await _participant(
+                "xr806_wlan_fw_swap.h", keepalive[CONF_FIRMWARE_ID], registers=False
+            )
     if "mqtt" in CORE.config:
         await _participant("standby_mqtt.h", config[CONF_MQTT_ID])
     if "mdns" in CORE.config:
