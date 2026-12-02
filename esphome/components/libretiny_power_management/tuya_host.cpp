@@ -86,8 +86,8 @@ bool TuyaHost::commit_check() {
   // The MCU may have started to send after the hub agreed; its bytes must not be cut off by the sleep. The idle
   // probe sees a byte still in the receiver or its FIFO, which the activity counter only counts once it is read.
   const int8_t port = this->uart_->get_hw_serial_number();
-  return port < 0 || (lt_uart_is_idle(port) && lt_uart_activity(port) == this->uart_activity_ &&
-                      this->uart_->available() == 0);
+  return port < 0 ||
+         (lt_uart_is_idle(port) && lt_uart_activity(port) == this->uart_activity_ && this->uart_->available() == 0);
 }
 
 void TuyaHost::standby_committing() {
