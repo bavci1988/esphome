@@ -25,7 +25,8 @@ class XR806WlanSleepDiag final : public Component, public libretiny_power_manage
   void standby_committing() override;
   void standby_last_step() override;
   void standby_cancelled() override {}
-  void standby_resumed(const libretiny_power_management::StandbyResume &event) override;
+  void standby_woke(const libretiny_power_management::StandbyResume &event) override;
+  void standby_resumed(const libretiny_power_management::StandbyResume & /*event*/) override {}
 
  protected:
   void log_awake_() const;

@@ -57,9 +57,10 @@ void XR806WlanSleepDiag::standby_last_step() {
   this->suspend_ms_ = millis();
 }
 
-void XR806WlanSleepDiag::standby_resumed(const libretiny_power_management::StandbyResume &event) {
+void XR806WlanSleepDiag::standby_woke(const libretiny_power_management::StandbyResume &event) {
   const uint32_t woke_ms = millis();
-  // Before the keepalive's recovery: after a hang the core's state is copied first
+  // Before the keepalive's recovery (registered after this one) and before any participant resumes, as in the old
+  // controller: after a hang the core's state is copied first, and the MCU driver is told only afterwards
   wlan_sleep_diag::after_wake(event.refused, event.reason);
   this->log_awake_();
   this->resumed_ms_ = this->synced_ms_ = this->requested_ms_ = this->idle_ms_ = 0;
