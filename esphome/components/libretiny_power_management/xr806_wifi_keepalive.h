@@ -49,7 +49,8 @@ class XR806WiFiKeepalive final : public Component, public StandbyParticipant, pu
   bool planned_wake() override;
   uint32_t wake_timer_ms(uint32_t timer_left_ms) override;
   void standby_cancelled() override {}
-  void standby_resumed(const StandbyResume &event) override;
+  void standby_woke(const StandbyResume &event) override;
+  void standby_resumed(const StandbyResume &event) override {}
 
  protected:
   bool driver_may_suspend_(uint32_t now);

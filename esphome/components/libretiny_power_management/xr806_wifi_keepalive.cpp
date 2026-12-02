@@ -197,8 +197,9 @@ void XR806WiFiKeepalive::standby_last_step() {
   }
 }
 
-void XR806WiFiKeepalive::standby_resumed(const StandbyResume &event) {
-  // Also after a refused sleep: the SDK may refuse after the WLAN was already suspended.
+void XR806WiFiKeepalive::standby_woke(const StandbyResume &event) {
+  // Before any participant uses the WLAN again, and before the MCU driver is told. Also after a refused sleep: the SDK
+  // may refuse after the WLAN was already suspended.
   if (!xr806_wlan_driver_failed())
     return;
   // The WLAN core hung during standby ("Device cannot wakeup"). The driver's own recovery does not bring it back, and
