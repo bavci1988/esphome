@@ -71,6 +71,18 @@ TEST(StandbyState, RepeatedPmRefusalCountsAsOneFailure) {
   EXPECT_EQ(state.failures(), 0);
 }
 
+TEST(StandbyState, AwakeHoldOver) {
+  StandbyState state;
+  state.configure(QUIET_MS, AWAKE_MS);
+  state.boot(1000);
+  EXPECT_FALSE(state.awake_hold_over(1000 + AWAKE_MS - 1));
+  EXPECT_TRUE(state.awake_hold_over(1000 + AWAKE_MS));
+  // An unexpected wake doubles the hold
+  state.finished(2000, false);
+  EXPECT_FALSE(state.awake_hold_over(2000 + AWAKE_MS));
+  EXPECT_TRUE(state.awake_hold_over(2000 + 2 * AWAKE_MS));
+}
+
 struct ExpectedWakeCase {
   bool refused;
   uint32_t reason;
@@ -84,6 +96,8 @@ TEST(StandbyState, ExpectedWake) {
       {false, StandbyState::WAKE_TIMER, false, false, true},
       {false, StandbyState::WAKE_PIN, true, false, true},
       {false, StandbyState::WAKE_PIN, false, false, false},
+      {true, StandbyState::WAKE_PIN, true, false, true},
+      {true, StandbyState::WAKE_PIN, false, false, false},
       {false, StandbyState::WAKE_WIFI, false, false, false},
       {false, StandbyState::WAKE_WIFI, false, true, true},
       {false, StandbyState::WAKE_TIMER | StandbyState::WAKE_OTHER, false, false, false},

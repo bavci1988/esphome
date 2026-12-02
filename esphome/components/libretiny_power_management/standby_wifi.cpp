@@ -66,9 +66,12 @@ void StandbyWiFi::restore_network_() {
     this->status_set_error();
     return;
   }
+  const bool ours = this->suspending_;
   this->suspending_ = false;
   this->parked_ = false;
-  wifi::global_wifi_component->enable();
+  // Only a radio this participant turned off comes back; one that was off before stays off
+  if (ours)
+    wifi::global_wifi_component->enable();
 }
 
 void StandbyWiFi::resume_() {
@@ -107,14 +110,22 @@ void StandbyWiFi::standby_preflight(bool requested) {
     this->stay_connected_preflight_();
     return;
   }
-  if (!this->network_suspend_ || this->parked_)
+  if (!this->network_suspend_)
     return;  // Without network_suspend NETWORK_BUSY stays asserted.
+  if (this->parked_) {
+    // An automation enabled Wi-Fi again while it was parked: the link is in use, so the idle vote goes
+    if (!wifi::global_wifi_component->is_disabled()) {
+      this->suspending_ = false;  // Not ours to enable again
+      this->restore_network_();
+    }
+    return;
+  }
   auto &policy = standby_policy();
   constexpr uint32_t other_services = StandbyPolicy::API_BUSY | StandbyPolicy::OTA_BUSY | StandbyPolicy::MDNS_BUSY |
                                       StandbyPolicy::HTTP_BUSY | StandbyPolicy::MQTT_BUSY;
   if ((policy.blockers() & other_services) != 0)
     return;  // Never take Wi-Fi down while API, mDNS, OTA, HTTP or MQTT still own sockets.
-  if (!this->suspending_) {
+  if (!this->suspending_ && !wifi::global_wifi_component->is_disabled()) {
     policy.set_network_quiescing(true);  // Declare the intentional link teardown first.
     wifi::global_wifi_component->disable();
     this->suspending_ = true;
@@ -130,7 +141,7 @@ void StandbyWiFi::standby_preflight(bool requested) {
 bool StandbyWiFi::prepare_for_standby() {
   if (this->stay_connected_)
     return !this->lock_held_ && wifi::global_wifi_component->is_connected();
-  return this->network_suspend_ && this->parked_ && !this->lock_held_;
+  return this->network_suspend_ && this->parked_ && !this->lock_held_ && wifi::global_wifi_component->is_disabled();
 }
 
 }  // namespace esphome::libretiny_power_management

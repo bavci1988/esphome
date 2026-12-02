@@ -32,8 +32,11 @@ class StandbyOTAGuard final : public Component, public StandbyParticipant, publi
       case ota::OTA_STARTED:
       case ota::OTA_IN_PROGRESS:
         update_busy_ = true;
-        if (auto *controller = standby_controller(); controller != nullptr)
-          controller->request_standby(false);
+        // Ends the request and stops a standby being entered. This may run on the web server's task, so the
+        // controller's loop does the rest: may_quiesce() fails, and a chip that sleeps by itself cancels its
+        // prepared participants (an ended request would leave them prepared)
+        standby_policy().request_standby(false);
+        App.wake_loop_any_context();
         break;
       case ota::OTA_COMPLETED:
         committed_ = true;  // The update stays staged until the reboot.
@@ -49,7 +52,8 @@ class StandbyOTAGuard final : public Component, public StandbyParticipant, publi
   static bool update_busy() { return update_busy_; }
 
   uint32_t owned_services() const override { return StandbyPolicy::OTA_BUSY; }
-  bool may_quiesce() const override { return !update_busy_; }
+  // The backend takes the update lock in begin(), before a web upload's OTA_STARTED reaches the loop
+  bool may_quiesce() const override { return !update_busy_ && !ota::UpdateLock::any_held(); }
   void standby_preflight(bool requested) override {
     standby_policy().set_ota_idle(requested && this->prepare_for_standby());
   }
