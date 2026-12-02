@@ -322,6 +322,7 @@ void StandbyController::leave_auto_standby_(AutoExit exit) {
     case AutoExit::AUTO_EXIT_WAKE:
       break;
   }
+  this->woke_(false, StandbyState::WAKE_PIN);
   StandbyResume resume{};
   resume.reason = StandbyState::WAKE_PIN;
   resume.expected_source = true;
@@ -508,7 +509,16 @@ void StandbyController::report_failure_() {
   this->status_set_warning();
 }
 
+void StandbyController::woke_(bool refused, uint32_t reason) {
+  StandbyResume woke{};
+  woke.reason = reason;
+  woke.refused = refused;
+  for (size_t i = 0; i < this->participants_.size(); ++i)
+    this->participants_[i]->standby_woke(woke);
+}
+
 void StandbyController::resumed_(uint32_t now, bool refused, uint32_t reason) {
+  this->woke_(refused, reason);
   auto &p = standby_policy();
   const bool expected = StandbyState::expected_wake(refused, reason, this->has_wake_pin(), this->stay_connected_);
   if (refused && !expected) {

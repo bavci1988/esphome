@@ -65,6 +65,11 @@ class StandbyParticipant {
   /// then); the wake then counts as the timer wake.
   virtual bool planned_wake() { return false; }
   virtual void standby_cancelled() = 0;
+  /// After a wake, for every participant before any standby_resumed() and before planned_wake(): work on the
+  /// platform itself that must come before the participants use it again (diagnosis of the WLAN core, recovering
+  /// it after a hang). Only reason and refused of the event are set. The MCU driver is told only afterwards, so its
+  /// wake pulse and answer timeouts do not run while this works.
+  virtual void standby_woke(const StandbyResume &event) {}
   virtual void standby_resumed(const StandbyResume &event) = 0;
 };
 
@@ -155,6 +160,7 @@ class StandbyController final : public power_management::PowerManagementComponen
   void attempt_standby_();
   void cancel_prepared_(size_t prepared);
   bool is_any_transport_unowned_() const;
+  void woke_(bool refused, uint32_t reason);
   void resumed_(uint32_t now, bool refused, uint32_t reason);
   void report_failure_();
   void set_auto_slow_rates_(bool slow);
