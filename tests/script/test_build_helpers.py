@@ -141,3 +141,43 @@ def test_compile_and_get_binary_cxx_build_flags(
     assert (exit_code, path) == (build_helpers.EXIT_OK, str(binary))
     assert seen["cxx"] == expected
     assert not expected & seen["all"]
+
+
+def test_compile_and_get_binary_adds_selected_target_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_core: None
+) -> None:
+    """A target platform the tests select gets an empty entry so its sources build.
+
+    Its schema is not run, so it leaks no global state (see #17035).
+    """
+    seen: dict[str, dict] = {}
+
+    def fake_compile(args: object, config: dict) -> int:
+        seen["config"] = dict(config)
+        return 0
+
+    def leaky_schema(value: object) -> None:
+        raise AssertionError("the schema of a target platform must not run")
+
+    components = {
+        "chip": _FakeComponent(leaky_schema, is_target_platform=True),
+        "other": _FakeComponent(leaky_schema),
+    }
+    binary = tmp_path / "program"
+    binary.touch()
+    monkeypatch.setattr(build_helpers, "load_component_yaml_configs", lambda *a: {})
+    monkeypatch.setattr(
+        build_helpers, "resolve_dependencies_with_overrides", lambda *a: []
+    )
+    monkeypatch.setattr(build_helpers, "validate_config", lambda config, _: config)
+    monkeypatch.setattr(build_helpers, "get_component", components.get)
+    monkeypatch.setattr(build_helpers, "command_compile", fake_compile)
+    monkeypatch.setattr(build_helpers, "get_elf_path", lambda: binary)
+
+    exit_code, _ = build_helpers.compile_and_get_binary(
+        {"esphome": {}}, ["chip", "other"], tmp_path, lambda *a: None
+    )
+
+    assert exit_code == build_helpers.EXIT_OK
+    assert seen["config"]["chip"] == {}
+    assert "other" not in seen["config"]
