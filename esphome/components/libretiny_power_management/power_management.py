@@ -13,7 +13,7 @@ from esphome.components import (
     uart,
     wifi,
 )
-from esphome.components.libretiny.const import FAMILY_XR806
+from esphome.components.libretiny.const import FAMILY_BK7236, FAMILY_XR806
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_UART_ID, CONF_WAKEUP_PIN
 from esphome.core import CORE, ID
@@ -48,7 +48,7 @@ NETWORK_SUSPEND = "suspend"
 # How a family sleeps: on request (lt_light_sleep_enter) or by itself while idle (lt_light_sleep_allow)
 SLEEP_ON_REQUEST = "on_request"
 SLEEP_AUTO = "auto"
-FAMILY_SLEEP = {FAMILY_XR806: SLEEP_ON_REQUEST}
+FAMILY_SLEEP = {FAMILY_BK7236: SLEEP_AUTO, FAMILY_XR806: SLEEP_ON_REQUEST}
 # GPIOs that can wake the chip from a sleep on request. XR806: PA10 to PA23 are wake inputs; PA21 and PA22 carry
 # the log UART, PA23 selects the boot mode.
 FAMILY_WAKEUP_PINS = {FAMILY_XR806: range(10, 21)}
