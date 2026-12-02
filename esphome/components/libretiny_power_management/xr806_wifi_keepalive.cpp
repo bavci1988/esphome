@@ -28,6 +28,8 @@ static constexpr uint32_t PEER_PING_LIMIT_MS = 17000;
 // Home Assistant checks at this interval whether it received anything and pings if not (aioesphomeapi keepalive),
 // so its ping comes one to two intervals after the last frame.
 static constexpr uint32_t PEER_IDLE_PING_MS = 20000;
+// Home Assistant's latest ping comes at least this long before the wake timer
+static constexpr uint32_t WAKE_TIMER_MARGIN_MS = 1000;
 // The WLAN driver refused to suspend right after the host sent many held frames; wait this long after such a burst.
 static constexpr uint32_t SETTLE_MS = 2000;
 // How long one standby attempt waits for the driver's stay-awake timer, which runs for about 350 ms here.
@@ -274,9 +276,14 @@ void XR806WiFiKeepalive::arm(uint32_t timer_left_ms) {
   // sends W frames and stops; Home Assistant pings one to two PEER_IDLE_PING_MS after the last one, and that ping
   // wakes the host. Every frame takes a Noise nonce and the host sends those the firmware did not; one spare frame
   // answers the ping right after the wake.
-  // Home Assistant's ping after the last frame comes before the wake timer, which stays the backup
-  const uint32_t awake_ms = timer_left_ms > 2 * PEER_IDLE_PING_MS ? timer_left_ms - (2 * PEER_IDLE_PING_MS) : 0;
-  const uint32_t wake_frames = std::max<uint32_t>(1, awake_ms / period_ms);
+  // Home Assistant's ping after the last frame comes before the wake timer, which stays the backup. A sleep too
+  // short for one frame and that ping ends by its timer; the keepalive would only use nonces.
+  const uint32_t reserved_ms = (2 * PEER_IDLE_PING_MS) + WAKE_TIMER_MARGIN_MS;
+  const uint32_t wake_frames = timer_left_ms > reserved_ms ? (timer_left_ms - reserved_ms) / period_ms : 0;
+  if (wake_frames == 0) {
+    ESP_LOGD(TAG, "Not armed: the sleep of %" PRIu32 " ms is too short for a frame", timer_left_ms);
+    return;
+  }
   if (!this->capture_frames_(client, wake_frames + 1)) {
     if (this->frame_count_ == 0 && xr806_tcp_capture_len() == 0)
       return;  // Nothing reached the socket, so no nonce was used.
@@ -385,7 +392,9 @@ void XR806WiFiKeepalive::disarm(const StandbyResume *event) {
     // After a planned wake the host sends only the spare frame; the driver's stay-awake wait covers that.
     if (this->frame_count_ - sent > 1)
       this->burst_ms_ = millis();
-    this->await_peer_message_();
+    // Only after a sleep: a cancelled one sent nothing on the firmware's behalf, and the loop must not wait here
+    if (event != nullptr)
+      this->await_peer_message_();
     ESP_LOGD(TAG, "Resynced: lwIP sequence +%" PRIu32 " bytes, %" PRIu32 " held frames sent by the host",
              sent * this->frame_len_, this->frame_count_ - sent);
   }
