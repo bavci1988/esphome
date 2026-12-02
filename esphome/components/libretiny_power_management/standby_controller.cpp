@@ -339,6 +339,8 @@ bool StandbyController::commit_(void *arg) {
   // A participant may have logged above; give that line time to leave the UART
   (void) drain_log_uart();
 #endif
+  for (size_t i = 0; i < self->participant_count_; ++i)
+    self->participants_[i]->standby_last_step();
   return true;
 }
 
@@ -469,6 +471,15 @@ void StandbyController::resumed_(uint32_t now, bool refused, uint32_t reason) {
   resume.wake_timer = (reason & StandbyState::WAKE_TIMER) != 0;
   resume.wake_gpio = (reason & StandbyState::WAKE_PIN) != 0;
   resume.wake_wlan = (reason & StandbyState::WAKE_WIFI) != 0;
+  if (resume.wake_wlan && !resume.wake_timer) {
+    for (size_t i = 0; i < this->participant_count_; ++i) {
+      if (this->participants_[i]->planned_wake()) {
+        resume.wake_timer = true;
+        ESP_LOGD(TAG, "Planned wake by the network");
+        break;
+      }
+    }
+  }
   if (resume.wake_timer)
     this->timer_running_ = false;
   for (size_t i = 0; i < this->participant_count_; ++i)
