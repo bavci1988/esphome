@@ -431,7 +431,6 @@ void StandbyController::attempt_standby_() {
   }
   lt_sleep_config_t config{};
   config.timer_ms = this->timer_left_ms();
-  // Work the scheduler has due earlier wakes the chip for it; the period of the timer keeps running
   const optional<uint32_t> next_work = App.scheduler.next_schedule_in(millis());
   if (next_work.has_value() && *next_work < MIN_TIMER_MS) {
     // Work is due sooner than the shortest sleep: let the scheduler run it, then try again
@@ -440,8 +439,23 @@ void StandbyController::attempt_standby_() {
     this->busy_ = false;
     return;
   }
-  if (next_work.has_value() && *next_work < config.timer_ms)
+  // A participant that keeps the connection alive without the CPU (the XR806 WLAN firmware keepalive) ends this sleep
+  // with the peer's own message and sets the timer as a backup behind it. That timer must stay as it is:
+  // - The scheduler must not shorten it. Every polling component has an interval (an uptime sensor: 60 s), so the
+  //   chip would wake for it after a minute instead of the period, with one keepalive frame instead of about 23 and
+  //   the MCU read on every wake; on the TRV16 several times the time awake per hour.
+  // - It must not end the sleep before the peer's message. A wake by the CPU's own timer while the WLAN firmware
+  //   held the connection left the WLAN core unable to answer ("Device cannot wakeup"); a wake by received data never
+  //   did. Work that came due meanwhile runs after the wake, as it always did before this controller.
+  uint32_t planned_timer_ms = 0;
+  for (size_t i = 0; i < this->participants_.size() && planned_timer_ms == 0; ++i)
+    planned_timer_ms = this->participants_[i]->wake_timer_ms(config.timer_ms);
+  if (planned_timer_ms != 0) {
+    config.timer_ms = planned_timer_ms;
+  } else if (next_work.has_value() && *next_work < config.timer_ms) {
+    // Work the scheduler has due earlier wakes the chip for it; the period of the timer keeps running
     config.timer_ms = *next_work;
+  }
   // The chip's timer counts from the call below, so commit and the SDK's entry do not move it later
   this->sleep_deadline_ms_ = millis() + config.timer_ms;
   config.pin = this->has_wake_pin() ? this->wake_pin_ : -1;
