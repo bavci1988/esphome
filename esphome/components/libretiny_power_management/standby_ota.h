@@ -14,12 +14,11 @@ namespace esphome::libretiny_power_management {
 /// Standby owner of OTA updates.
 ///
 /// A running update keeps the chip awake, and so does a committed one until the reboot that
-/// installs it. The native OTA listener is a socket of its own: only with stay_connected, where
-/// a connecting client wakes the chip and the OTA loop, may it stay open during standby. Web
-/// server uploads share the HTTP listener, so they follow the HTTP vote.
+/// installs it. Web server uploads share the HTTP listener, so they follow the HTTP vote. The
+/// native OTA listener is a socket of its own; it stays open, as the link does (with
+/// network: suspend, validation allows only web server updates).
 class StandbyOTAGuard final : public Component, public StandbyParticipant, public ota::OTAGlobalStateListener {
  public:
-  void set_http_only(bool value) { this->http_only_ = value; }
   void setup() override {
     standby_policy().set_ota_idle(false);
     ota::get_global_ota_callback()->add_global_state_listener(this);
@@ -50,11 +49,7 @@ class StandbyOTAGuard final : public Component, public StandbyParticipant, publi
   static bool update_busy() { return update_busy_; }
 
   uint32_t owned_services() const override { return StandbyPolicy::OTA_BUSY; }
-  bool may_quiesce() const override {
-    auto *controller = standby_controller();
-    const bool listener_may_stay = controller != nullptr && controller->stay_connected();
-    return (this->http_only_ || listener_may_stay) && !update_busy_;
-  }
+  bool may_quiesce() const override { return !update_busy_; }
   void standby_preflight(bool requested) override {
     standby_policy().set_ota_idle(requested && this->prepare_for_standby());
   }
@@ -67,7 +62,6 @@ class StandbyOTAGuard final : public Component, public StandbyParticipant, publi
  private:
   static inline bool update_busy_{false};
   bool committed_{false};
-  bool http_only_{false};
 };
 
 }  // namespace esphome::libretiny_power_management

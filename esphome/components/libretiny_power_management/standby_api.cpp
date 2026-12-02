@@ -14,6 +14,10 @@ void StandbyAPI::setup() {
     return;
   }
   standby_policy().set_api_idle(false);
+#ifdef USE_API_OUTGOING_CONNECTION
+  // A dial-out connection can start network work at any time
+  this->mark_failed(LOG_STR("api outgoing_connection keeps the chip awake"));
+#endif
 }
 
 void StandbyAPI::on_shutdown() {

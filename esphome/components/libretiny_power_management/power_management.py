@@ -2,16 +2,18 @@
 
 from esphome import final_validate as fv, pins
 import esphome.codegen as cg
-from esphome.components import libretiny, ota, power_management
+from esphome.components import (
+    api,
+    libretiny,
+    mqtt,
+    ota,
+    power_management,
+    safe_mode,
+    wifi,
+)
 from esphome.components.libretiny.const import FAMILY_XR806
 import esphome.config_validation as cv
-from esphome.const import (
-    CONF_ID,
-    CONF_KEEPALIVE,
-    CONF_PLATFORM,
-    CONF_REBOOT_TIMEOUT,
-    CONF_WAKEUP_PIN,
-)
+from esphome.const import CONF_ID, CONF_WAKEUP_PIN
 from esphome.core import CORE, ID
 from esphome.types import ConfigType
 
@@ -141,9 +143,9 @@ def _final_validate(config: ConfigType) -> ConfigType:
     suspend = config[CONF_NETWORK] == NETWORK_SUSPEND
     # Only a station in power save mode stays associated while the chip sleeps
     if (
-        (wifi_config := full_config.get("wifi")) is not None
-        and not suspend
-        and str(wifi_config.get("power_save_mode", "NONE")).upper() == "NONE"
+        not suspend
+        and (mode_of_wifi := wifi.configured_power_save_mode()) is not None
+        and str(mode_of_wifi).upper() == "NONE"
     ):
         raise cv.Invalid(
             f"{CONF_NETWORK}: {NETWORK_STAY_CONNECTED} needs wifi power_save_mode light or high",
@@ -154,41 +156,32 @@ def _final_validate(config: ConfigType) -> ConfigType:
             f"{CONF_NETWORK}: {NETWORK_SUSPEND} needs a chip that sleeps on request",
             path=[CONF_NETWORK],
         )
-    if (api_config := full_config.get("api")) is not None and (
-        "outgoing_connection" in api_config
+    # The client pings once a keepalive has passed, and brokers drop it after 1.5 keepalives,
+    # so the chip must wake up at least twice per keepalive.
+    if (
+        not suspend
+        and (keepalive := mqtt.configured_keepalive()) is not None
+        and config[CONF_WAKE_AFTER].total_milliseconds * 2
+        > keepalive.total_milliseconds
     ):
         raise cv.Invalid(
-            f"{DOMAIN} does not support api outgoing_connection, which can start network work at any time"
+            f"With mqtt, {CONF_WAKE_AFTER} must be at most half the mqtt keepalive ({keepalive}), "
+            "or the broker drops the connection",
+            path=[CONF_WAKE_AFTER],
         )
-    mqtt_config = full_config.get("mqtt")
-    if not suspend and mqtt_config is not None:
-        # The client pings once a keepalive has passed, and brokers drop it after 1.5 keepalives,
-        # so the chip must wake up at least twice per keepalive.
-        keepalive = mqtt_config[CONF_KEEPALIVE]
-        if (
-            config[CONF_WAKE_AFTER].total_milliseconds * 2
-            > keepalive.total_milliseconds
-        ):
-            raise cv.Invalid(
-                f"With mqtt, {CONF_WAKE_AFTER} must be at most half the mqtt keepalive ({keepalive}), "
-                "or the broker drops the connection",
-                path=[CONF_WAKE_AFTER],
-            )
     if not suspend:
         return config
-    if any(
-        item.get(CONF_PLATFORM) != "web_server" for item in full_config.get("ota", [])
-    ):
+    if ota.configured_platforms() - {"web_server"}:
         raise cv.Invalid(
             f"{CONF_NETWORK}: {NETWORK_SUSPEND} works only with ota platform web_server: the "
             f"native OTA listener cannot be parked; use {NETWORK_STAY_CONNECTED} instead",
             path=[CONF_NETWORK],
         )
-    for domain, domain_config in (("api", api_config), ("mqtt", mqtt_config)):
-        if (
-            domain_config is not None
-            and domain_config[CONF_REBOOT_TIMEOUT].total_milliseconds
-        ):
+    for domain, timeout in (
+        ("api", api.configured_reboot_timeout()),
+        ("mqtt", mqtt.configured_reboot_timeout()),
+    ):
+        if timeout is not None and timeout.total_milliseconds:
             raise cv.Invalid(
                 f"With {CONF_NETWORK}: {NETWORK_SUSPEND}, no {domain} connection lasts through a sleep: "
                 f"set {domain} reboot_timeout: 0s, or the device keeps rebooting",
@@ -214,12 +207,12 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_wake_after_ms(config[CONF_WAKE_AFTER].total_milliseconds))
     cg.add(var.set_quiet_ms(config[CONF_QUIET_TIME].total_milliseconds))
     cg.add(var.set_min_awake_ms(config[CONF_MIN_AWAKE_TIME].total_milliseconds))
-    if (safe_mode := CORE.config.get("safe_mode")) is not None:
+    if (boot_is_good_after := safe_mode.boot_is_good_after()) is not None:
         # Stay awake until safe_mode has seen the boot through, so a crash in the first sleep counts as a failed
         # boot only if it really is one, and OTA stays reachable after every restart.
         cg.add(
             var.set_boot_hold_ms(
-                safe_mode["boot_is_good_after"].total_milliseconds + BOOT_HOLD_MARGIN_MS
+                boot_is_good_after.total_milliseconds + BOOT_HOLD_MARGIN_MS
             )
         )
     if (pin := config.get(CONF_WAKEUP_PIN)) is not None:
@@ -270,12 +263,6 @@ async def to_code(config: ConfigType) -> None:
         await _participant("standby_mqtt.h", config[CONF_MQTT_ID])
     if "mdns" in CORE.config:
         await _participant("standby_mdns.h", config[CONF_MDNS_ID])
-    if ota_configs := CORE.config.get("ota"):
+    if "ota" in CORE.config:
         ota.request_ota_state_listeners()
-        guard = await _participant("standby_ota.h", config[CONF_OTA_ID])
-        # Web server uploads share the HTTP listener and its vote; native OTA has a listener of its own
-        cg.add(
-            guard.set_http_only(
-                all(item.get(CONF_PLATFORM) == "web_server" for item in ota_configs)
-            )
-        )
+        await _participant("standby_ota.h", config[CONF_OTA_ID])
