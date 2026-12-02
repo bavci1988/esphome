@@ -354,12 +354,16 @@ void StandbyController::cancel_prepared_(size_t prepared) {
   }
 }
 
-uint32_t StandbyController::timer_left_ms() const {
-  if (!this->timer_running_)
-    return this->wake_after_ms_;
-  const int32_t left = static_cast<int32_t>(this->timer_deadline_ms_ - millis());
+static uint32_t time_until(uint32_t deadline_ms) {
+  const int32_t left = static_cast<int32_t>(deadline_ms - millis());
   return left <= static_cast<int32_t>(MIN_TIMER_MS) ? MIN_TIMER_MS : static_cast<uint32_t>(left);
 }
+
+uint32_t StandbyController::timer_left_ms() const {
+  return this->timer_running_ ? time_until(this->timer_deadline_ms_) : this->wake_after_ms_;
+}
+
+uint32_t StandbyController::sleep_timer_left_ms() const { return time_until(this->sleep_deadline_ms_); }
 
 // Runs with the wake sources armed, right before the chip sleeps. The lock-free policy fence rejects any activity
 // or vote change during the final admission; the sleep locks still guard the producers on other tasks.
@@ -438,6 +442,8 @@ void StandbyController::attempt_standby_() {
   }
   if (next_work.has_value() && *next_work < config.timer_ms)
     config.timer_ms = *next_work;
+  // The chip's timer counts from the call below, so commit and the SDK's entry do not move it later
+  this->sleep_deadline_ms_ = millis() + config.timer_ms;
   config.pin = this->has_wake_pin() ? this->wake_pin_ : -1;
   config.pin_high = !this->wake_falling_;
   config.commit = &StandbyController::commit_;
