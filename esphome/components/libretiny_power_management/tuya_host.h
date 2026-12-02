@@ -47,6 +47,10 @@ class TuyaHost final : public Component, public tuya::TuyaLowPowerHost, public S
   void request_standby(bool requested) override;
   bool standby_requested() const override { return standby_policy().standby_requested(); }
   bool network_quiescing() const override { return standby_policy().network_quiescing(); }
+  // Fork version of the Tuya component (until the PR version has these): the MCU's consent is kept while the link
+  // stays up, and the hub counts the MCU UART's receive errors
+  bool standby_keeps_network() const override { return this->controller_->stay_connected(); }
+  uint32_t uart_rx_error_count() const override;
   int configure_wake_lines(int wake_gpio, int mcu_wake_gpio, bool mcu_wake_active_high,
                            bool create_mcu_wake_output) override;
   uint32_t standby_blockers() const override { return standby_policy().blockers(); }

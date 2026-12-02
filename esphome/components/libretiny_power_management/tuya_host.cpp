@@ -4,6 +4,9 @@
     defined(USE_TUYA_LOW_POWER)
 
 #include <libretiny.h>
+#ifdef USE_XR806
+#include <xr806_pm.h>
+#endif
 
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
@@ -79,7 +82,16 @@ void TuyaHost::standby_cancelled() {
 
 void TuyaHost::standby_resumed(const StandbyResume &event) {
   this->set_mcu_rx_(true);
-  this->tuya_->low_power_standby_resumed(event.expected_source, event.wake_gpio);
+  this->tuya_->low_power_standby_resumed(event.expected_source, event.wake_gpio, event.wake_timer);
+}
+
+uint32_t TuyaHost::uart_rx_error_count() const {
+#ifdef USE_XR806
+  const int8_t port = this->uart_->get_hw_serial_number();
+  return port >= 0 ? xr806_uart_rx_errors(port) : 0;
+#else
+  return 0;
+#endif
 }
 
 void TuyaHost::wake_isr(TuyaHost *arg) {
