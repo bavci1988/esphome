@@ -1313,6 +1313,12 @@ void WiFiComponent::save_wifi_sta(const char *ssid, const char *password) {
   SavedWifiSettings save{};  // zero-initialized - all bytes set to \0, guaranteeing null termination
   strncpy(save.ssid, ssid, sizeof(save.ssid) - 1);              // max 32 chars, byte 32 remains \0
   strncpy(save.password, password, sizeof(save.password) - 1);  // max 64 chars, byte 64 remains \0
+#ifdef USE_WIFI_FAST_CONNECT
+  // The saved access point and channel belong to the network saved before; the next start must not use them
+  SavedWifiFastConnectSettings cleared{};
+  cleared.ap_index = -1;
+  this->fast_connect_pref_.save(&cleared);
+#endif
   // ensure it's written immediately
   if (this->pref_.save(&save))
     this->pref_.sync();
@@ -2619,22 +2625,16 @@ bool WiFiComponent::release_high_performance() {
 #endif  // USE_ESP32 && USE_WIFI_RUNTIME_POWER_SAVE
 
 #ifdef USE_WIFI_FAST_CONNECT
-static uint32_t ssid_hash(const WiFiAP &ap) {
-  const StringRef ssid = ap.get_ssid();
-  return fnv1_hash_bytes(ssid.c_str(), ssid.size());
-}
-
 bool WiFiComponent::load_fast_connect_settings_(WiFiAP &params) {
   SavedWifiFastConnectSettings fast_connect_save{};
 
   if (this->fast_connect_pref_.load(&fast_connect_save)) {
-    // Validate saved AP index
-    if (fast_connect_save.ap_index < 0 || static_cast<size_t>(fast_connect_save.ap_index) >= this->sta_.size()) {
-      ESP_LOGW(TAG, "AP index out of bounds");
+    // Cleared by save_wifi_sta(): the access point belongs to the network saved before
+    if (fast_connect_save.ap_index < 0)
       return false;
-    }
-    if (fast_connect_save.ssid_hash != ssid_hash(this->sta_[fast_connect_save.ap_index])) {
-      ESP_LOGD(TAG, "Saved fast_connect settings are for another network");
+    // Validate saved AP index
+    if (static_cast<size_t>(fast_connect_save.ap_index) >= this->sta_.size()) {
+      ESP_LOGW(TAG, "AP index out of bounds");
       return false;
     }
 
@@ -2671,12 +2671,11 @@ void WiFiComponent::save_fast_connect_settings_(const bssid_t &bssid, uint8_t ch
   // selected_sta_index_ is always valid here (called only after successful connection)
   // Fallback to 0 is defensive programming for robustness
   int8_t ap_index = this->selected_sta_index_ >= 0 ? this->selected_sta_index_ : 0;
-  const uint32_t hash = static_cast<size_t>(ap_index) < this->sta_.size() ? ssid_hash(this->sta_[ap_index]) : 0;
 
   // Skip save if settings haven't changed (compare with previously saved settings to reduce flash wear)
   SavedWifiFastConnectSettings previous_save{};
   if (this->fast_connect_pref_.load(&previous_save) && memcmp(previous_save.bssid, bssid.data(), 6) == 0 &&
-      previous_save.channel == channel && previous_save.ap_index == ap_index && previous_save.ssid_hash == hash) {
+      previous_save.channel == channel && previous_save.ap_index == ap_index) {
     return;  // No change, nothing to save
   }
 
@@ -2684,7 +2683,6 @@ void WiFiComponent::save_fast_connect_settings_(const bssid_t &bssid, uint8_t ch
   memcpy(fast_connect_save.bssid, bssid.data(), 6);
   fast_connect_save.channel = channel;
   fast_connect_save.ap_index = ap_index;
-  fast_connect_save.ssid_hash = hash;
 
   this->fast_connect_pref_.save(&fast_connect_save);
 
