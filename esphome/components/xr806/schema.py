@@ -46,6 +46,12 @@ async def component_extra_to_code(config: ConfigType) -> None:
         cg.add_define("USE_XR806_WLAN_SLEEP_DIAG")
         diag = cg.new_Pvariable(config[CONF_WLAN_SLEEP_DIAG_ID])
         await cg.register_component(diag, {})
+        # Imported here: a build without the diagnosis does not need libretiny_power_management
+        from esphome.components.libretiny_power_management import (
+            request_participant_slot,
+        )
+
+        request_participant_slot()
     if config[CONF_POWER_SUPPLY] == "dcdc":
         # Selects the SDK configuration and the bootloader for the DC-DC converter
         cg.add_platformio_option("board_build.xr806_power", "dcdc")
