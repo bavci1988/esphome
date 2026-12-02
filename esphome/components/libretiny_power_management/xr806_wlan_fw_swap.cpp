@@ -11,6 +11,7 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/preferences.h"
 #include "esphome/core/log.h"
+#include "standby_controller.h"
 
 #include <xr806_wlan_keepalive.h>
 
@@ -55,15 +56,40 @@ bool XR806WlanFirmwareSwap::request_recovery() {
   return true;
 }
 
+bool XR806WlanFirmwareSwap::network_free_() {
+  // The controller's participants know about running updates (OTA) and the setup access point (HTTP)
+  auto *controller = standby_controller();
+  if (controller != nullptr && !controller->may_quiesce())
+    return false;
+#ifdef USE_WIFI_AP
+  // A fallback access point may serve clients also without captive_portal
+  if (wifi::global_wifi_component != nullptr && wifi::global_wifi_component->is_ap_active())
+    return false;
+#endif
+#ifdef USE_OTA
+  // An upload that started on the web server's task holds the lock before its OTA_STARTED event reaches the loop
+  if (!this->update_lock_.is_held() && !this->update_lock_.try_acquire())
+    return false;
+#endif
+  return true;
+}
+
+void XR806WlanFirmwareSwap::network_back_() {
+#ifdef USE_OTA
+  this->update_lock_.release();
+#endif
+}
+
 void XR806WlanFirmwareSwap::setup() {
   instance = this;
 #ifdef USE_LIBRETINY_POWER_MANAGEMENT_WIFI_FW_AT_BOOT
-  // Counts starts on the patched firmware; a confirmed connection resets it. Keyed by the build, so an update
+  // Counts starts on the patched firmware; a confirmed connection resets it. One key for every build (a key per
+  // build would leave a record behind with each update); a count of another build is no count, so every new build
   // tries the patched firmware again.
-  this->attempts_pref_ =
-      global_preferences->make_preference<uint8_t>(fnv1_hash("xr806_wlan_fw") ^ App.get_config_hash());
-  uint8_t attempts = 0;
-  this->attempts_pref_.load(&attempts);
+  this->attempts_pref_ = global_preferences->make_preference<BootAttempts>(fnv1_hash("xr806_wlan_fw"));
+  BootAttempts saved{};
+  const uint32_t build = App.get_config_hash() ^ static_cast<uint32_t>(App.get_build_time());
+  uint8_t attempts = this->attempts_pref_.load(&saved) && saved.build == build ? saved.attempts : 0;
   if (attempts >= BOOT_ATTEMPTS) {
     ESP_LOGW(TAG, "Patched WLAN firmware failed %u starts in a row; stock firmware until the next update", attempts);
     this->phase_ = Phase::FALLBACK;
@@ -72,16 +98,26 @@ void XR806WlanFirmwareSwap::setup() {
   ESP_LOGI(TAG, "Patched WLAN firmware served at boot (%" PRIu32 " bytes), start %u of %u",
            xr806_wlan_fw_served_bytes(), attempts + 1, BOOT_ATTEMPTS);
   ++attempts;
-  this->attempts_pref_.save(&attempts);
+  this->save_attempts_(attempts);
   global_preferences->sync();
   this->phase_ = Phase::VERIFY;
 #endif
 }
 
+#ifdef USE_LIBRETINY_POWER_MANAGEMENT_WIFI_FW_AT_BOOT
+void XR806WlanFirmwareSwap::save_attempts_(uint8_t attempts) {
+  BootAttempts value{};
+  value.build = App.get_config_hash() ^ static_cast<uint32_t>(App.get_build_time());
+  value.attempts = attempts;
+  this->attempts_pref_.save(&value);
+}
+#endif
+
 void XR806WlanFirmwareSwap::fall_back_(wifi::WiFiComponent *wifi) {
   wifi->disable();
   this->restart_wlan_(false);
   wifi->enable();
+  this->network_back_();
   this->phase_ = Phase::STOCK;
 }
 
@@ -120,6 +156,8 @@ void XR806WlanFirmwareSwap::loop() {
       }
       if (now - this->since_ms_ < SWAP_AFTER_MS)
         return;
+      if (!this->network_free_())
+        return;  // An update or the setup access point needs the link; the swap waits for it
       ESP_LOGI(TAG, "Loading the patched WLAN firmware");
       wifi->disable();
       this->phase_ = Phase::RESTART;
@@ -130,6 +168,7 @@ void XR806WlanFirmwareSwap::loop() {
         return;
       this->restart_wlan_(this->restart_patched_);
       wifi->enable();
+      this->network_back_();
       this->phase_ = Phase::VERIFY;
       this->since_ms_ = now;
       return;
@@ -149,19 +188,22 @@ void XR806WlanFirmwareSwap::loop() {
           patched_active = true;
           ESP_LOGI(TAG, "Station connected; the WLAN core runs the patched firmware");
 #ifdef USE_LIBRETINY_POWER_MANAGEMENT_WIFI_FW_AT_BOOT
-          uint8_t attempts = 0;
-          this->attempts_pref_.save(&attempts);
+          this->save_attempts_(0);
           global_preferences->sync();
 #endif
           this->phase_ = Phase::ACTIVE;
           return;
         }
+        if (!this->network_free_())
+          return;  // Falls back once no update or setup access point needs the link
         ESP_LOGW(TAG, "The WLAN core does not run the patched code; stock firmware until the next boot");
         this->fall_back_(wifi);
         return;
       }
       if (now - this->since_ms_ < VERIFY_MS)
         return;
+      if (!this->network_free_())
+        return;  // Neither the restart nor the fallback may cut off an update or the setup access point
       if (this->recovering_) {
         ESP_LOGE(TAG, "No connection after the WLAN core restart; restarting");
         global_preferences->sync();
@@ -172,7 +214,7 @@ void XR806WlanFirmwareSwap::loop() {
       this->fall_back_(wifi);
       return;
     case Phase::FALLBACK:
-      if (wifi == nullptr)
+      if (wifi == nullptr || !this->network_free_())
         return;
       this->fall_back_(wifi);
       return;

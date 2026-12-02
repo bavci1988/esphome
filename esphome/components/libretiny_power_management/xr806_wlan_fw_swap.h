@@ -9,6 +9,9 @@
 #include "esphome/components/wifi/wifi_component.h"
 #include "esphome/core/component.h"
 #include "esphome/core/preferences.h"
+#ifdef USE_OTA
+#include "esphome/components/ota/ota_backend.h"
+#endif
 
 namespace esphome::libretiny_power_management {
 
@@ -38,6 +41,9 @@ class XR806WlanFirmwareSwap final : public Component {
   bool request_recovery();
 
  protected:
+  // An update or the setup access point needs the link: false. True takes the update lock until network_back_()
+  bool network_free_();
+  void network_back_();
   void restart_wlan_(bool patched);
   void fall_back_(wifi::WiFiComponent *wifi);
 
@@ -47,7 +53,17 @@ class XR806WlanFirmwareSwap final : public Component {
   uint32_t recovered_ms_{0};
   bool recovering_{false};  // a restart after a hang that has not been confirmed by a connection yet
   bool restart_patched_{true};
+#ifdef USE_OTA
+  // Held while the swap has the link down, so no update can start in that time
+  ota::UpdateLock update_lock_;
+#endif
 #ifdef USE_LIBRETINY_POWER_MANAGEMENT_WIFI_FW_AT_BOOT
+  // Starts on the patched firmware, for the build that made them
+  struct BootAttempts {
+    uint32_t build;
+    uint8_t attempts;
+  };
+  void save_attempts_(uint8_t attempts);
   ESPPreferenceObject attempts_pref_;
 #endif
 };

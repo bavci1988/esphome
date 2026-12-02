@@ -98,6 +98,13 @@ HA_KEEPALIVE_MAX_FRAMES = 29
 # The firmware stops this long before wake_after, so that Home Assistant's own ping wakes the host (two
 # PEER_IDLE_PING_MS in xr806_wifi_keepalive.cpp).
 HA_PING_WAIT_S = 40
+# PEER_PING_LIMIT_MS and SETTLE_MS in xr806_wifi_keepalive.cpp: the keepalive refreshes Home Assistant's idle timer
+# once the last write plus ping_interval passes the limit, and waits SETTLE_MS after that
+HA_PEER_PING_LIMIT_MS = 17000
+HA_SETTLE_MS = 2000
+# Both steps run only on main loop passes, which can take longer than 16 ms each; the drain of the other
+# services comes on top. Room for that, so the keepalive does not refresh again before the quiet time is over.
+HA_TIMING_SLACK_MS = 500
 HA_WIFI_FW_KEEPALIVE_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(XR806WiFiKeepalive),
@@ -182,6 +189,16 @@ def _final_validate_ha_wifi_fw_keepalive(config: ConfigType, family: str) -> Non
     if "api" not in fv.full_config.get():
         raise cv.Invalid(
             f"{CONF_HA_WIFI_FW_KEEPALIVE} needs api", path=[CONF_HA_WIFI_FW_KEEPALIVE]
+        )
+    interval_ms = keepalive[CONF_PING_INTERVAL].total_milliseconds
+    quiet_budget_ms = (
+        HA_PEER_PING_LIMIT_MS - HA_SETTLE_MS - HA_TIMING_SLACK_MS - interval_ms
+    )
+    if config[CONF_QUIET_TIME].total_milliseconds >= quiet_budget_ms:
+        raise cv.Invalid(
+            f"With {CONF_HA_WIFI_FW_KEEPALIVE} and a {CONF_PING_INTERVAL} of {interval_ms} ms, "
+            f"{CONF_QUIET_TIME} must stay below {max(quiet_budget_ms, 0)} ms, or the chip never sleeps",
+            path=[CONF_QUIET_TIME],
         )
     # The firmware sends a frame every ping_interval until HA_PING_WAIT_S before wake_after, and its frame list
     # is limited. With Home Assistant connected, a longer sleep ends when the list is used up.
