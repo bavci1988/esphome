@@ -28,7 +28,6 @@ static constexpr uint32_t PEER_PING_LIMIT_MS = 17000;
 // Home Assistant checks at this interval whether it received anything and pings if not (aioesphomeapi keepalive),
 // so its ping comes one to two intervals after the last frame.
 static constexpr uint32_t PEER_IDLE_PING_MS = 20000;
-static constexpr uint32_t PERIOD_SLACK_MS = 1000;
 // The WLAN driver refused to suspend right after the host sent many held frames; wait this long after such a burst.
 static constexpr uint32_t SETTLE_MS = 2000;
 // How long one standby attempt waits for the driver's stay-awake timer, which runs for about 350 ms here.
@@ -109,9 +108,6 @@ bool XR806WiFiKeepalive::start_firmware_() {
   }
   this->snd_nxt_ = tcp.snd_nxt;
   this->rcv_nxt_ = tcp.rcv_nxt;
-  // Backup timer, for a peer that does not ping: after its ping is due (one to two PEER_IDLE_PING_MS after the last
-  // frame) and before it gives up.
-  this->list_ms_ = (static_cast<uint32_t>(this->wake_frames_) * this->period_s_ * 1000U) + (3 * PEER_IDLE_PING_MS);
   if (!xr806_keepalive_start(&tcp, this->frames_, this->frame_len_, this->frame_count_, this->period_s_,
                              this->wake_frames_, this->host_sleep_, this->list_ms_))
     return false;
@@ -264,16 +260,23 @@ void XR806WiFiKeepalive::arm(uint32_t timer_left_ms) {
   api::APIConnection *client = single_client();
   if (client == nullptr)
     return;
+  // The ping response that restarted Home Assistant's idle timer may lie a whole quiet time back. Armed this late,
+  // Home Assistant would ping before the first firmware frame; the chip then sleeps without the keepalive.
+  const uint32_t period_ms = this->period_s_ * 1000U;
+  const uint32_t since_write_ms = millis() - xr806_tcp_last_write_ms();
+  if (since_write_ms + period_ms > PEER_PING_LIMIT_MS) {
+    ESP_LOGD(TAG, "Not armed: %" PRIu32 " ms since the last write", since_write_ms);
+    return;
+  }
 
   // Neither the host's own timer nor a wake reported by the firmware may end the sleep: both occasionally left the
   // WLAN core unable to answer (driver: "Device cannot wakeup"). Data from Home Assistant never did. So the firmware
   // sends W frames and stops; Home Assistant pings one to two PEER_IDLE_PING_MS after the last one, and that ping
   // wakes the host. Every frame takes a Noise nonce and the host sends those the firmware did not; one spare frame
   // answers the ping right after the wake.
-  const uint32_t period_ms = this->period_s_ * 1000U;
+  // Home Assistant's ping after the last frame comes before the wake timer, which stays the backup
   const uint32_t awake_ms = timer_left_ms > 2 * PEER_IDLE_PING_MS ? timer_left_ms - (2 * PEER_IDLE_PING_MS) : 0;
-  // The deadline was set a moment before this runs; without the slack a full period would lose its last frame.
-  const uint32_t wake_frames = std::max<uint32_t>(1, (awake_ms + PERIOD_SLACK_MS) / period_ms);
+  const uint32_t wake_frames = std::max<uint32_t>(1, awake_ms / period_ms);
   if (!this->capture_frames_(client, wake_frames + 1)) {
     if (this->frame_count_ == 0 && xr806_tcp_capture_len() == 0)
       return;  // Nothing reached the socket, so no nonce was used.
@@ -283,6 +286,8 @@ void XR806WiFiKeepalive::arm(uint32_t timer_left_ms) {
     return;
   }
   this->client_ = client;
+  // Backup for a peer that does not ping: this sleep's own wake timer, so the chip keeps its deadline
+  this->list_ms_ = timer_left_ms;
   this->armed_ms_ = millis();
   if (this->stay_awake_waited_ms_ != 0) {
     ESP_LOGD(
