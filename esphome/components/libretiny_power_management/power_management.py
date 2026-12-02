@@ -19,7 +19,7 @@ from esphome.const import CONF_ID, CONF_WAKEUP_PIN
 from esphome.core import CORE, ID
 from esphome.types import ConfigType
 
-from . import DOMAIN
+from . import DOMAIN, request_participant_slot
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -267,6 +267,7 @@ async def _participant(header: str, var_id: ID, *args: object) -> cg.MockObj:
     cg.add_global(cg.RawStatement(f'#include "esphome/components/{DOMAIN}/{header}"'))
     var = cg.new_Pvariable(var_id, *args)
     await cg.register_component(var, {})
+    request_participant_slot()
     return var
 
 
