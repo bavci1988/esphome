@@ -49,8 +49,12 @@ void XR806WiFiKeepalive::setup() {
   return;
 #endif
   auto *controller = standby_controller();
-  if (controller == nullptr || !controller->register_participant(this))
+  if (controller == nullptr || !controller->register_participant(this)) {
     this->mark_failed(LOG_STR("Cannot register the WLAN firmware keepalive"));
+    return;
+  }
+  // Only a keepalive that runs takes the connection over; a failed one leaves the API alone.
+  this->api_->set_offload(this);
 }
 
 void XR806WiFiKeepalive::dump_config() {
@@ -182,7 +186,7 @@ void XR806WiFiKeepalive::standby_last_step() {
   // enough for the driver's stay-awake timer to start again, so this waits last. Logged by disarm() after the wake:
   // a line written here would be cut off by the suspend.
   this->last_step_waited_ms_ = 0;
-  if (!this->armed_ || xr806_wlan_unusable())
+  if (xr806_wlan_unusable())
     return;
   while (this->last_step_waited_ms_ < LAST_STEP_WAIT_MS && xr806_wlan_driver_stay_awake()) {
     delay(LAST_STEP_POLL_MS);  // NOLINT: bounded, the chip sleeps right after
@@ -191,7 +195,8 @@ void XR806WiFiKeepalive::standby_last_step() {
 }
 
 void XR806WiFiKeepalive::standby_resumed(const StandbyResume &event) {
-  if (event.refused || !xr806_wlan_driver_failed())
+  // Also after a refused sleep: the SDK may refuse after the WLAN was already suspended.
+  if (!xr806_wlan_driver_failed())
     return;
   // The WLAN core hung during standby ("Device cannot wakeup"). The driver's own recovery does not bring it back, and
   // the next request to the driver faults the CPU while the domain is down. Bring the power domain back first, then
