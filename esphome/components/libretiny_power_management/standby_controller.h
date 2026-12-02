@@ -48,6 +48,11 @@ class StandbyParticipant {
   /// A connected network owner can veto before the MCU is told that the module may sleep.
   virtual bool may_quiesce() const { return true; }
   virtual bool prepare_for_standby() = 0;
+  /// Called before the chip sleeps on request, once every participant prepared, with the time left until the timer
+  /// wake of the current period. A participant that keeps a network connection alive without the CPU plans the sleep
+  /// around the peer's own message and returns the wake timer this sleep must use as its backup; 0 leaves the timer
+  /// to the controller. A non-zero timer is used as it is: the scheduler does not shorten it, see attempt_standby_().
+  virtual uint32_t wake_timer_ms(uint32_t timer_left_ms) { return 0; }
   /// Called by the chip right before it sleeps on request, with the wake sources armed, before
   /// standby_committing(); false refuses this attempt. Must be quick, must not log and must not block.
   virtual bool commit_check() { return true; }
