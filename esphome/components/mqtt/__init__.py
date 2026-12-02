@@ -145,6 +145,16 @@ def configured_keepalive() -> cv.TimePeriod | None:
     return config[CONF_KEEPALIVE]
 
 
+def configured_reboot_timeout() -> cv.TimePeriod | None:
+    """Return how long the device waits for a broker connection before it reboots, for final validation.
+
+    None without mqtt; 0 when it never reboots.
+    """
+    if (config := fv.full_config.get().get(DOMAIN)) is None:
+        return None
+    return config[CONF_REBOOT_TIMEOUT]
+
+
 def validate_message_just_topic(value):
     value = cv.publish_topic(value)
     return MQTT_MESSAGE_BASE({CONF_TOPIC: value})
