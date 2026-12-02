@@ -69,7 +69,8 @@ void TuyaUART::setup_low_power_() {
     this->mcu_wake_pin_->setup();
     this->mcu_wake_pin_->digital_write(false);  // Inactive logical level.
   }
-  this->send_low_power_product_query_(false);
+  if (!this->start_low_power_autobaud_())
+    this->send_low_power_product_query_(false);
   this->set_interval(LP_NETWORK_STATUS_INTERVAL_ID, 1000, [this] { this->send_low_power_network_(); });
 }
 
@@ -88,6 +89,8 @@ void TuyaUART::loop_low_power_() {
     return;
   }
   this->poll_low_power_product_probe_();
+  if (!this->poll_low_power_autobaud_())
+    return;
   this->poll_low_power_product_recovery_();
   // The state counts as known only once the command that asked for it (CMD02) has its ACK too
   const auto event = this->lp_wire_.active() ? TuyaLowPowerSession::Event::EVENT_NONE
@@ -128,6 +131,8 @@ void TuyaUART::poll_low_power_v3_status_() {
 void TuyaUART::handle_low_power_frame_(uint8_t command, uint8_t version, const uint8_t *buffer, size_t len) {
   // Only a valid frame shows that the MCU is awake; noise on the line of a sleeping MCU does not
   this->lp_mcu_heard_ms_ = millis();
+  if (!this->low_power_autobaud_frame_(command, buffer, len))
+    return;
   // A late answer to an expired command must not complete a newer one.
   if (this->lp_wire_.overdue(App.get_loop_component_start_time()) && this->lp_wire_.accepts(command, len)) {
     // A late CMD07 confirms nothing, but its values are still taken
@@ -250,6 +255,7 @@ void TuyaUART::poll_low_power_product_probe_() {
 void TuyaUART::send_product_query_now_(bool direct_probe) {
   if (direct_probe) {
     this->send_low_power_direct_(0x01, {});
+    this->low_power_autobaud_probe_sent_();  // The scan sends only direct probes
   } else {
     this->send_empty_command_(TuyaCommandType::PRODUCT_QUERY);
   }

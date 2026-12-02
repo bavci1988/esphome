@@ -83,6 +83,7 @@ void TuyaUART::dump_mcu_config_() {
   ESP_LOGCONFIG(TAG, "Tuya:");
 #ifdef USE_TUYA_LOW_POWER
   ESP_LOGCONFIG(TAG, "  Protocol: low_power");
+  this->dump_low_power_autobaud_();
 #endif
   if (this->init_state_ != TuyaInitState::INIT_DONE) {
     if (this->init_failed_) {
