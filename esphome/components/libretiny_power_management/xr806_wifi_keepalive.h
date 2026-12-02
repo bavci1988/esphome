@@ -47,6 +47,7 @@ class XR806WiFiKeepalive final : public Component, public StandbyParticipant, pu
   bool prepare_for_standby() override { return true; }
   void standby_last_step() override;
   bool planned_wake() override;
+  uint32_t wake_timer_ms(uint32_t timer_left_ms) override;
   void standby_cancelled() override {}
   void standby_resumed(const StandbyResume &event) override;
 
@@ -74,6 +75,8 @@ class XR806WiFiKeepalive final : public Component, public StandbyParticipant, pu
   uint16_t last_step_waited_ms_{0};
   uint8_t frame_count_{0};
   uint8_t wake_frames_{0};
+  // Frames the firmware sends in the sleep wake_timer_ms() planned; 0: not planned, arm() does nothing
+  uint8_t planned_frames_{0};
   const uint8_t period_s_;
   const bool host_sleep_;
   bool armed_{false};
