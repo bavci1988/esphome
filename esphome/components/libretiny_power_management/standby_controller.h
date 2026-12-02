@@ -44,6 +44,12 @@ class StandbyParticipant {
   virtual bool prepare_for_standby() = 0;
   /// Called once every check has passed, right before the chip sleeps; nothing can refuse standby after it.
   virtual void standby_committing() {}
+  /// Called last before the chip sleeps on request, after the log has been sent; for a short wait that must end
+  /// right before the sleep.
+  virtual void standby_last_step() {}
+  /// After a wake by received data: whether this participant planned that wake (e.g. it asked the peer to send
+  /// then); the wake then counts as the timer wake.
+  virtual bool planned_wake() { return false; }
   virtual void standby_cancelled() = 0;
   virtual void standby_resumed(const StandbyResume &event) = 0;
 };

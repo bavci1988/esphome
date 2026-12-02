@@ -54,18 +54,35 @@ bool StandbyAPI::clients_idle_() const {
 
 void StandbyAPI::standby_preflight(bool requested) {
   bool idle = requested && this->may_quiesce() && this->clients_idle_();
+  // Holding the vote delays the attempt; refusing in prepare_for_standby() would cancel it, and an MCU would withdraw
+  // its sleep request. Only once standby is requested: in an MCU's preflight alone the vote must show the services
+  // as they are.
+  if (idle && this->offload_ != nullptr && standby_policy().standby_requested() && !this->offload_->ready_for_standby())
+    idle = false;
   standby_policy().set_api_idle(idle);
 }
 
 bool StandbyAPI::prepare_for_standby() {
-  // With ha_wifi_fw_keepalive the connection is handed to the WLAN firmware in standby_committing(),
-  // once nothing can refuse standby any more.
+  // An offload takes the connection in standby_committing(), once nothing can refuse standby any more
   return this->may_quiesce() && this->clients_idle_();
 }
 
-void StandbyAPI::standby_cancelled() { standby_policy().set_api_idle(false); }
+void StandbyAPI::standby_committing() {
+  if (this->offload_ != nullptr)
+    this->offload_->arm(standby_controller()->timer_left_ms());
+}
 
-void StandbyAPI::standby_resumed(const StandbyResume &event) { standby_policy().set_api_idle(false); }
+void StandbyAPI::standby_cancelled() {
+  if (this->offload_ != nullptr)
+    this->offload_->disarm(nullptr);
+  standby_policy().set_api_idle(false);
+}
+
+void StandbyAPI::standby_resumed(const StandbyResume &event) {
+  if (this->offload_ != nullptr)
+    this->offload_->disarm(&event);
+  standby_policy().set_api_idle(false);
+}
 
 }  // namespace esphome::libretiny_power_management
 
