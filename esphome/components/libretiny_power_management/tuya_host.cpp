@@ -31,6 +31,8 @@ void TuyaHost::setup() {
     return;
   }
   this->registered_ = true;
+  // Only a registered host may serve the hub; its setup() (later) already uses it
+  this->tuya_->set_low_power_host(this);
   // The MCU may still sleep after a module restart and answer CMD01 only after a pulse on its wake line, which
   // the product info names: use the line learned before
   this->wake_pref_ = global_preferences->make_preference<WakeLinesPref>(fnv1_hash("tuya_mcu_wake_lines"));
@@ -72,7 +74,28 @@ bool TuyaHost::prepare_for_standby() {
   // request check the pin themselves when it is armed.
   if (this->wake_input_ >= 0 && !this->controller_->sleeps_on_request() && !this->wake_in_.digital_read())
     return false;
-  return this->tuya_->low_power_prepare_for_standby();
+  if (!this->tuya_->low_power_prepare_for_standby())
+    return false;
+  const int8_t port = this->uart_->get_hw_serial_number();
+  if (port >= 0)
+    this->uart_activity_ = lt_uart_activity(port);
+  return true;
+}
+
+bool TuyaHost::commit_check() {
+  // The MCU may have started to send after the hub agreed; its bytes must not be cut off by the sleep. The idle
+  // probe sees a byte still in the receiver or its FIFO, which the activity counter only counts once it is read.
+  const int8_t port = this->uart_->get_hw_serial_number();
+  return port < 0 || (lt_uart_is_idle(port) && lt_uart_activity(port) == this->uart_activity_ &&
+                      this->uart_->available() == 0);
+}
+
+void TuyaHost::standby_committing() {
+  // With interrupts masked the wake interrupt runs either before (the wake is pending: the receiver stays on and
+  // the controller cancels) or after (it switches the receiver on again)
+  InterruptLock lock;
+  if (!this->controller_->wake_pending())
+    this->set_mcu_rx_isr_(false);
 }
 
 void TuyaHost::standby_cancelled() {
@@ -96,11 +119,18 @@ uint32_t TuyaHost::uart_rx_error_count() const {
 
 void TuyaHost::wake_isr(TuyaHost *arg) {
   // The MCU sends right after its wake pulse, before the main loop runs
-  arg->set_mcu_rx_(true);
+  arg->set_mcu_rx_isr_(true);
   arg->controller_->wake_from_isr();
 }
 
 void TuyaHost::set_mcu_rx_(bool enable) {
+  // The wake interrupt switches the receiver too: without the lock it could run between the check and the store
+  // below, find the old state and leave the receiver off
+  InterruptLock lock;
+  this->set_mcu_rx_isr_(enable);
+}
+
+void TuyaHost::set_mcu_rx_isr_(bool enable) {
   if (this->rx_off_ == !enable)
     return;
   const int8_t port = this->uart_->get_hw_serial_number();
@@ -129,6 +159,15 @@ int TuyaHost::configure_wake_lines(int wake_gpio, int mcu_wake_gpio, bool mcu_wa
     }
   }
   if (lines.wake_input >= 0 && this->wake_input_ < 0) {
+    if (this->controller_->sleeps_on_request() && this->controller_->has_wake_pin() &&
+        (this->controller_->wake_pin() != lines.wake_input || !this->controller_->wake_falling())) {
+      // The chip would arm another pin or edge than the one the MCU pulls: the MCU could not wake it
+      ESP_LOGE(TAG, "wakeup_pin GPIO%u (%s edge) does not match the MCU's wake line GPIO%d (falling edge)",
+               this->controller_->wake_pin(),
+               this->controller_->wake_falling() ? LOG_STR_LITERAL("falling") : LOG_STR_LITERAL("rising"),
+               lines.wake_input);
+      return -1;
+    }
     this->wake_input_ = static_cast<int8_t>(lines.wake_input);
     if (this->controller_->sleeps_on_request()) {
       // The MCU pulls its line low to wake the module; the chip arms the pin for each sleep

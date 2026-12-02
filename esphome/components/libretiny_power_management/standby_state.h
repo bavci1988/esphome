@@ -47,8 +47,12 @@ class StandbyState final {
       return false;
     }
 
-    return static_cast<uint32_t>(now - last_wake_ms_) >= this->awake_hold_ms() &&
-           static_cast<uint32_t>(now - stable_since_ms_) >= quiet_ms_;
+    return this->awake_hold_over(now) && static_cast<uint32_t>(now - stable_since_ms_) >= quiet_ms_;
+  }
+
+  // The minimum awake time since the last wake (with the backoff for unexpected wakes) is over.
+  bool awake_hold_over(uint32_t now) const {
+    return static_cast<uint32_t>(now - this->last_wake_ms_) >= this->awake_hold_ms();
   }
 
   // The minimum awake time, doubled for every unexpected wake in a row, up to MAX_BACKOFF_MS.
@@ -98,10 +102,11 @@ class StandbyState final {
   // A wake by the timer or the wake pin (or by received data, while the link stays up) is expected; a software or
   // other internal event is not.
   // refused: the SDK did not let the chip sleep. With the link kept up, the WLAN driver refuses while it still has
-  // received data to deliver: nothing was lost, and the next attempt may succeed.
+  // received data to deliver; with a wake pin, an active pin refuses. Nothing was lost in either case, and the next
+  // attempt may succeed. Any other refusal is not expected.
   static bool expected_wake(bool refused, uint32_t reason, bool has_wake_pin, bool wifi_wake = false) {
     if (refused)
-      return wifi_wake && (reason & WAKE_WIFI) != 0;
+      return (wifi_wake && (reason & WAKE_WIFI) != 0) || (has_wake_pin && (reason & WAKE_PIN) != 0);
     if ((reason & WAKE_OTHER) != 0)
       return false;
     const uint32_t expected = WAKE_TIMER | (has_wake_pin ? WAKE_PIN : 0u) | (wifi_wake ? WAKE_WIFI : 0u);

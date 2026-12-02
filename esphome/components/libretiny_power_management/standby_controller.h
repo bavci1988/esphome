@@ -48,6 +48,9 @@ class StandbyParticipant {
   /// A connected network owner can veto before the MCU is told that the module may sleep.
   virtual bool may_quiesce() const { return true; }
   virtual bool prepare_for_standby() = 0;
+  /// Called by the chip right before it sleeps on request, with the wake sources armed, before
+  /// standby_committing(); false refuses this attempt. Must be quick, must not log and must not block.
+  virtual bool commit_check() { return true; }
   /// Called once every check has passed, right before the chip sleeps; nothing can refuse standby after it.
   virtual void standby_committing() {}
   /// Called last before the chip sleeps on request, after the log has been sent; for a short wait that must end
@@ -95,6 +98,7 @@ class StandbyController final : public power_management::PowerManagementComponen
   // Read-only platform facts; protocol participants check their MCU's product info against them
   bool has_wake_pin() const { return this->wake_pin_ != NO_WAKE_PIN; }
   uint8_t wake_pin() const { return this->wake_pin_; }
+  bool wake_falling() const { return this->wake_falling_; }
   bool requires_external_sync() const { return this->external_sync_required_; }
   bool stay_connected() const { return this->stay_connected_; }
   /// The chip sleeps on request (lt_light_sleep_enter), not by itself
@@ -115,6 +119,10 @@ class StandbyController final : public power_management::PowerManagementComponen
     App.wake_loop_any_context();
   }
 
+  /// The wake input fired and the controller has not handled it yet. A participant reads it with interrupts
+  /// masked, so it cannot miss a wake that comes in while it switches a line off.
+  bool wake_pending() const { return this->wake_pending_; }
+
   void setup() override;
   void loop() override;
   void dump_config() override;
@@ -123,11 +131,20 @@ class StandbyController final : public power_management::PowerManagementComponen
   float get_setup_priority() const override { return setup_priority::DATA; }
 
  private:
+  /// How a standby of a chip that sleeps by itself ended
+  enum class AutoExit : uint8_t {
+    /// The wake input fired: the participants get standby_resumed()
+    AUTO_EXIT_WAKE,
+    /// The requester ended the standby and restores its own state
+    AUTO_EXIT_REQUEST_ENDED,
+    /// An update or a service needs the chip awake: the participants get standby_cancelled()
+    AUTO_EXIT_ABORT,
+  };
   static bool commit_(void *arg);
   void loop_enter_mode_(uint32_t now);
   void loop_auto_mode_(uint32_t now);
   void attempt_auto_standby_();
-  void leave_auto_standby_(bool woken);
+  void leave_auto_standby_(AutoExit exit);
   void attempt_standby_();
   void cancel_prepared_(size_t prepared);
   bool is_any_transport_unowned_() const;
@@ -149,7 +166,8 @@ class StandbyController final : public power_management::PowerManagementComponen
   uint32_t min_awake_ms_{5000};
   uint32_t boot_hold_ms_{0};
   uint32_t absent_services_{0};
-  uint32_t request_since_ms_{0};
+  // Start of the current drain (services asked to close while some are still busy), for PREFLIGHT_TIMEOUT_MS
+  uint32_t drain_since_ms_{0};
   uint32_t preflight_since_ms_{0};
   uint32_t standby_loop_interval_ms_{0};
   uint32_t awake_loop_interval_ms_{0};
