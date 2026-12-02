@@ -9,6 +9,8 @@
 #include "esphome/core/component.h"
 #include "standby_controller.h"
 
+class AsyncWebServer;
+
 namespace esphome::libretiny_power_management {
 
 /// Standby owner of the web server listener and its PM wakelock.
@@ -34,6 +36,11 @@ class StandbyHTTP final : public Component, public StandbyParticipant {
   void standby_resumed(const StandbyResume & /*event*/) override { this->restore_(); }
 
  protected:
+  // web_server's server, which has the request middleware; nullptr with only a captive portal
+  AsyncWebServer *tracked_server_{nullptr};
+
+  void track_requests_();
+
   bool claim_lock_();
   bool release_lock_();
   bool has_captive_portal_() const;

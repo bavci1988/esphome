@@ -2,7 +2,7 @@
 
 #include "esphome/core/defines.h"
 
-#if defined(USE_MDNS) && defined(USE_LIBRETINY_POWER_MANAGEMENT)
+#ifdef USE_LIBRETINY_POWER_MANAGEMENT
 
 #include "esphome/core/component.h"
 #include "standby_controller.h"
@@ -14,7 +14,8 @@ namespace esphome::libretiny_power_management {
 ///
 /// The LibreTiny responder runs in the lwIP thread and answers only received queries: with the
 /// link kept up a query wakes the chip, and with network_suspend the responder goes down with the
-/// link. So it votes idle whenever standby is being prepared.
+/// link. So it votes idle whenever standby is being prepared. It uses no mDNS code, so it also
+/// builds when mdns is configured but disabled.
 class StandbyMDNS final : public Component, public StandbyParticipant {
  public:
   void setup() override {
@@ -36,4 +37,4 @@ class StandbyMDNS final : public Component, public StandbyParticipant {
 
 }  // namespace esphome::libretiny_power_management
 
-#endif  // USE_MDNS && USE_LIBRETINY_POWER_MANAGEMENT
+#endif  // USE_LIBRETINY_POWER_MANAGEMENT
