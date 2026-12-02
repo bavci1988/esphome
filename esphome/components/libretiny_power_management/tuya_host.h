@@ -23,8 +23,6 @@ namespace esphome::libretiny_power_management {
 class TuyaHost final : public Component, public tuya::TuyaLowPowerHost, public StandbyParticipant {
  public:
   TuyaHost(tuya::TuyaUART *tuya, uart::LibreTinyUARTComponent *uart) : tuya_(tuya), uart_(uart) {
-    // Before the hub's setup(), which already uses the host
-    tuya->set_low_power_host(this);
     // With a host, the MCU decides when the module may sleep: no standby until it is in sync
     standby_policy().require_external_mcu(true);
   }
@@ -59,7 +57,8 @@ class TuyaHost final : public Component, public tuya::TuyaLowPowerHost, public S
   // StandbyParticipant: the MCU UART owner
   bool owns_uart() const override { return true; }
   bool prepare_for_standby() override;
-  void standby_committing() override { this->set_mcu_rx_(false); }
+  bool commit_check() override;
+  void standby_committing() override;
   void standby_cancelled() override;
   void standby_resumed(const StandbyResume &event) override;
 
@@ -72,6 +71,7 @@ class TuyaHost final : public Component, public tuya::TuyaLowPowerHost, public S
   static void wake_isr(TuyaHost *arg);
   void set_mcu_wake_(int8_t pin, bool active_high);
   void set_mcu_rx_(bool enable);
+  void set_mcu_rx_isr_(bool enable);
 
   tuya::TuyaUART *tuya_;
   uart::LibreTinyUARTComponent *uart_;
@@ -79,6 +79,8 @@ class TuyaHost final : public Component, public tuya::TuyaLowPowerHost, public S
   libretiny::ArduinoInternalGPIOPin wake_in_;
   libretiny::ArduinoInternalGPIOPin mcu_wake_;
   ESPPreferenceObject wake_pref_;
+  // lt_uart_activity() of the MCU UART when the hub agreed to the standby; commit_check() compares it
+  uint32_t uart_activity_{0};
   WakeLinesPref saved_{};
   int8_t wake_input_{-1};
   bool mcu_wake_created_{false};
