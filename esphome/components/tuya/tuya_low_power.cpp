@@ -31,11 +31,6 @@ static constexpr uint8_t LP_PRODUCT_RETRIES = 5;
 static constexpr uint32_t LP_PRODUCT_SLOW_RETRY_MS = 30000;
 // Pending writes; a newer write to the same datapoint replaces the queued one.
 static constexpr size_t LP_MAX_QUEUED_COMMANDS = 8;
-// Sleep requests of the MCU. The module does not sleep, so both are always answered with "busy".
-static constexpr uint8_t LP_V0_SLEEP_CMD = 0x38;
-static constexpr uint8_t LP_V3_SLEEP_CMD = 0x91;
-static constexpr uint8_t LP_V3_SLEEP_REQUEST = 0x02;
-static constexpr uint8_t LP_V3_BUSY_NETWORK = 0x02;
 
 // The network status reuses the Wi-Fi status scheduler id of tuya_uart.cpp: a hub runs one protocol only.
 static constexpr uint32_t LP_NETWORK_STATUS_INTERVAL_ID = 1;
@@ -65,6 +60,7 @@ static bool valid_datapoints(const uint8_t *data, size_t len) {
 
 void TuyaUART::setup_low_power_() {
   this->init_state_ = TuyaInitState::INIT_PRODUCT;
+  this->setup_low_power_sleep_();
   if (this->mcu_wake_pin_ != nullptr) {
     this->mcu_wake_pin_->setup();
     this->mcu_wake_pin_->digital_write(false);  // Inactive logical level.
@@ -78,6 +74,7 @@ void TuyaUART::loop_low_power_() {
   if (!this->parent_->is_connected()) {
     this->mcu_wake_pulse_running_();  // A running wake pulse still ends on time
     this->expected_response_.reset();
+    this->stop_low_power_sleep_();
     if (!this->lp_session_.faulted()) {
       this->lp_session_.command_timeout();
       this->lp_wire_.transport_fault();
@@ -97,6 +94,7 @@ void TuyaUART::loop_low_power_() {
                                              : this->lp_session_.update(App.get_loop_component_start_time());
   switch (event) {
     case TuyaLowPowerSession::Event::EVENT_SYNCHRONIZED:
+      this->lp_standby_.recovered();  // Every fault that starts a recovery also ends the synchronization
       this->status_clear_warning();
       this->finish_low_power_sync_();
       break;
@@ -110,13 +108,15 @@ void TuyaUART::loop_low_power_() {
   }
   this->process_low_power_queue_();
   this->poll_low_power_v3_status_();
+  this->poll_low_power_sleep_();
 }
 
 void TuyaUART::poll_low_power_v3_status_() {
   const bool synced = this->lp_session_.synchronized();
-  // Queued writes wait for the status this asks for, so only other queued commands hold it back
+  // Queued writes wait for the status this asks for, so only other queued commands hold it back. Not while the MCU
+  // sleeps under its consent.
   if (!this->lp_v3_ || !this->lp_v3_mode_acked_ || (synced && this->lp_v3_pushes_) || this->lp_session_.busy() ||
-      !this->lp_wire_.idle() || this->reader_.receiving() ||
+      !this->lp_wire_.idle() || this->reader_.receiving() || this->lp_standby_.requested() ||
       !std::all_of(this->command_queue_.begin(), this->command_queue_.end(), is_low_power_write))
     return;
   const uint32_t now = App.get_loop_component_start_time();
@@ -151,6 +151,7 @@ void TuyaUART::handle_low_power_frame_(uint8_t command, uint8_t version, const u
   const bool answered = this->lp_wire_.complete(command, len);
   if (answered)
     this->expected_response_.reset();
+  this->on_low_power_frame_(command, buffer, len);
   // A CMD02 nobody asked for must not advance the version-3 working-mode handshake
   if (command == 0x02 && !answered)
     return;
@@ -209,6 +210,7 @@ void TuyaUART::send_low_power_datapoint_(uint8_t datapoint_id, TuyaDatapointType
     return;
   }
   this->command_queue_.push_back(TuyaCommand{.cmd = LP_WRITE_CMD, .payload = std::move(buffer)});
+  this->update_low_power_sleep_lock_();
 }
 
 void TuyaUART::begin_mcu_wake_pulse_() {
@@ -230,6 +232,11 @@ bool TuyaUART::mcu_wake_pulse_running_() {
   this->lp_mcu_wake_pulse_active_ = false;
   // Counted from the end of the pulse, so the command goes out before the MCU falls asleep again.
   this->lp_mcu_woken_ms_ = millis();
+  this->lp_mcu_wake_fresh_ = true;
+  if (this->lp_awake_notification_pending_) {
+    this->lp_awake_notification_pending_ = false;
+    this->send_low_power_awake_frame_();
+  }
   return false;
 }
 
@@ -336,9 +343,17 @@ void TuyaUART::process_low_power_queue_() {
   });
   if (next == this->command_queue_.end())
     return;
-  // A silent MCU may sleep and listens only after a wake pulse; the command goes out once the pulse is over.
-  if (this->mcu_wake_pin_ != nullptr && wire_now - this->lp_mcu_heard_ms_ > LP_MCU_SILENT_MS &&
-      wire_now - this->lp_mcu_woken_ms_ > LP_MCU_SILENT_MS) {
+  // The MCU may sleep under its consent: the consent ends first, and the command follows the wake notice
+  if (this->lp_standby_.requested() || this->lp_cmd38_pending_) {
+    this->preempt_low_power_sleep_();
+    return;
+  }
+  // A silent MCU may sleep and listens only after a wake pulse; the command goes out once the pulse is over. A
+  // version-0 MCU can fall asleep right after its own answer, so for it only a fresh, unanswered pulse counts.
+  const bool woken = wire_now - this->lp_mcu_woken_ms_ <= LP_MCU_SILENT_MS;
+  const bool awake =
+      this->lp_v3_ ? woken || wire_now - this->lp_mcu_heard_ms_ <= LP_MCU_SILENT_MS : woken && this->lp_mcu_wake_fresh_;
+  if (this->mcu_wake_pin_ != nullptr && !awake) {
     this->begin_mcu_wake_pulse_();
     return;
   }
@@ -358,6 +373,7 @@ void TuyaUART::send_low_power_direct_(uint8_t command, const uint8_t *data, size
     return;
   // A partial frame kept by an idle flush must not merge into the reply
   this->reader_.drop_kept();
+  this->lp_v3_idle_since_ms_ = App.get_loop_component_start_time();
   const uint8_t header[] = {
       0x55, 0xAA, 0x00, command, static_cast<uint8_t>(len >> 8), static_cast<uint8_t>(len),
   };
@@ -370,7 +386,8 @@ void TuyaUART::send_low_power_direct_(uint8_t command, const uint8_t *data, size
 
 void TuyaUART::send_low_power_network_() {
   // Not during a write or status series, nor in quarantine: the 1 s interval and the next product info resend it
-  if (!this->lp_session_.has_product() || this->lp_session_.busy() || this->lp_wire_.faulted())
+  if (!this->lp_session_.has_product() || this->lp_session_.busy() || this->lp_wire_.faulted() ||
+      this->low_power_network_held_())
     return;
   // The MCU reports only to a module "connected to the cloud" (0x04): sent whenever the network is up.
   uint8_t status = 0x02;
@@ -387,6 +404,8 @@ void TuyaUART::send_low_power_network_() {
     return;
   }
   this->lp_session_.reset_status();
+  if (status == 0x04)
+    this->lp_wake_guard_ms_ = App.get_loop_component_start_time();
   // A queued CMD02 is updated in place, keeping the order on the wire (version 3: the empty mode query).
   for (auto &queued : this->command_queue_) {
     if (queued.cmd == LP_NETWORK_CMD) {
@@ -496,6 +515,7 @@ void TuyaUART::handle_low_power_command_(uint8_t command, uint8_t version, const
       if (this->init_state_ != TuyaInitState::INIT_DONE)
         this->init_state_ = TuyaInitState::INIT_DATAPOINT;
       ESP_LOGI(LP_TAG, "MCU PID %s version %s", this->lp_product_.pid.data(), this->lp_product_.version.data());
+      this->configure_low_power_wake_lines_();
       this->send_low_power_network_();
       return;
     }
@@ -565,14 +585,12 @@ void TuyaUART::handle_low_power_command_(uint8_t command, uint8_t version, const
         this->lp_session_.write_ack(App.get_loop_component_start_time());
       return;
 
-    case LP_V0_SLEEP_CMD:  // A version-0 MCU asks whether the module can sleep: always busy.
-      if (len == 1 && data[0] == 0)
-        this->send_low_power_direct_(LP_V0_SLEEP_CMD, {0x00, 0x01});
+    case LP_V0_SLEEP_CMD:  // A version-0 MCU asks whether the module can sleep
+      this->handle_low_power_sleep_request_(data, len);
       return;
 
-    case LP_V3_SLEEP_CMD:  // A version-3 MCU asks to sleep: always busy.
-      if (this->lp_v3_ && len >= 1 && data[0] == LP_V3_SLEEP_REQUEST)
-        this->send_low_power_direct_(LP_V3_SLEEP_CMD, {LP_V3_SLEEP_REQUEST, LP_V3_BUSY_NETWORK});
+    case LP_V3_SLEEP_CMD:  // The sleep handshake of a version-3 MCU
+      this->handle_low_power_v3_sleep_(data, len);
       return;
 
     default:

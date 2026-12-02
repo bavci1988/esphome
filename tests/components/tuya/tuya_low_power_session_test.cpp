@@ -102,6 +102,10 @@ TEST(TuyaLowPowerProductInfo, Parse) {
   EXPECT_STREQ(info.pid.data(), "ihedujbuli6hsx9b");
   EXPECT_STREQ(info.version.data(), "1.3.1");
   EXPECT_EQ(info.mcu_wake_pulse_ms, 50u);  // No mwkpt: the default of the original module firmware
+  EXPECT_EQ(info.wake_gpio, 20);
+  EXPECT_EQ(info.mcu_wake_gpio, 28);
+  EXPECT_EQ(info.sleep_mode, 1);
+  EXPECT_FALSE(info.mcu_wake_active_high);  // No mwkp: low, as in the original module firmware
   const std::string pulse_json = R"({"p":"x","v":"1","mwkpt":120})";
   EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(pulse_json.data()), pulse_json.size()));
   EXPECT_EQ(info.mcu_wake_pulse_ms, 120u);
@@ -114,8 +118,18 @@ TEST(TuyaLowPowerProductInfo, Parse) {
   const std::string v3_json = R"({"p":"mdthw0oxat1k9sja","v":"1.0.9","m":1,"n":1,"sm":2,"wk":32,"mwk":16})";
   EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(v3_json.data()), v3_json.size()));
   EXPECT_STREQ(info.version.data(), "1.0.9");
+  EXPECT_EQ(info.sleep_mode, 2);
+  EXPECT_EQ(info.wake_gpio, 32);
   const std::string minimal_json = R"({"p":"abc","v":"2.0.0","m":0})";
   EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(minimal_json.data()), minimal_json.size()));
+  // Without wk, mwk or sm the fields stay unknown, so standby is refused
+  EXPECT_EQ(info.wake_gpio, -1);
+  EXPECT_EQ(info.mcu_wake_gpio, -1);
+  EXPECT_EQ(info.sleep_mode, -1);
+  const std::string odd_sleep = R"({"p":"abc","v":"1","sm":3,"mwkp":1})";
+  EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(odd_sleep.data()), odd_sleep.size()));
+  EXPECT_EQ(info.sleep_mode, -1);  // An unknown sleep mode
+  EXPECT_TRUE(info.mcu_wake_active_high);
   const std::string missing_p = R"({"v":"1.3.1","wk":20})";
   const std::string missing_v = R"({"p":"ihedujbuli6hsx9b","wk":20})";
   const std::string typed_p = R"({"p":42,"v":"1.3.1","wk":20})";

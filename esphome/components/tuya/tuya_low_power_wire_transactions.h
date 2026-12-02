@@ -58,6 +58,13 @@ class TuyaLowPowerWireTransactions {
     this->active_ = false;
     return true;
   }
+  /// A version-0 MCU fell asleep before it answered the network state (CMD02), which is sent again.
+  bool abandon_network() {
+    if (!this->active_ || this->command_ != 0x02)
+      return false;
+    this->active_ = false;
+    return true;
+  }
   void transport_fault() {
     this->active_ = false;
     this->faulted_ = true;
