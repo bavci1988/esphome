@@ -26,18 +26,16 @@ namespace esphome::libretiny_power_management {
 /// and the others are sent, so the Noise counters of both sides match again. Anything unexpected closes the
 /// connection.
 ///
-/// As a participant it registers before the others, so it sees a wake first: after a hang of the WLAN core in
-/// standby it brings the core back before any other participant uses the driver.
+/// As a participant it registers before the other network participants, so after a hang of the WLAN core in standby
+/// it brings the core back before they use the driver.
 class XR806WiFiKeepalive final : public Component, public StandbyParticipant, public APIConnectionOffload {
  public:
   XR806WiFiKeepalive(StandbyAPI *api, uint8_t period_s, bool host_sleep)
-      : period_s_(period_s), host_sleep_(host_sleep) {
-    api->set_offload(this);
-  }
+      : api_(api), period_s_(period_s), host_sleep_(host_sleep) {}
 
   void setup() override;
   void dump_config() override;
-  // After the controller (DATA), before the other participants, so it registers first
+  // After the controller (DATA), before the network participants
   float get_setup_priority() const override { return setup_priority::DATA - 1.0f; }
 
   // APIConnectionOffload
@@ -61,6 +59,7 @@ class XR806WiFiKeepalive final : public Component, public StandbyParticipant, pu
   void await_peer_message_();
   void close_(const char *reason);
 
+  StandbyAPI *api_;
   api::APIConnection *client_{nullptr};
   const uint8_t *frames_{nullptr};
   int fd_{-1};
