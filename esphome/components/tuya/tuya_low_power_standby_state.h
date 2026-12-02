@@ -21,6 +21,7 @@ class TuyaLowPowerStandbyState {
     RESUME_ACTION_NONE,
     RESUME_ACTION_SEND_WAKE,
     RESUME_ACTION_REQUIRE_RESYNC,
+    RESUME_ACTION_KEEP_CONSENT,
   };
 
   /// The caller has checked that the MCU link and the platform are idle.
@@ -55,13 +56,23 @@ class TuyaLowPowerStandbyState {
     this->deferred_ = true;
   }
 
+  /// CMD12/01 went out right after the consent, so the first standby attempt may go ahead.
+  void notification_sent_with_consent() {
+    if (this->requested_)
+      this->notified_ = true;
+  }
+
   /// The platform declined a standby attempt. The first decline after CMD12/01 is the intended one; true when a
   /// later one needs CMD12/00 to tell the MCU that the module stays awake.
-  bool cancelled() {
+  /// keep_consent: the network stays connected during standby. The MCU sleeps under its consent anyway, so a later
+  /// decline keeps the consent and the sent CMD12/01, and the next attempt uses them; no CMD12/00 is needed.
+  bool cancelled(bool keep_consent = false) {
     if (this->deferred_) {
       this->deferred_ = false;
       return false;
     }
+    if (keep_consent && this->notified_ && !this->recovery_required_)
+      return false;
     return this->force_cancel();
   }
 
@@ -76,7 +87,14 @@ class TuyaLowPowerStandbyState {
 
   /// Only an expected wake by the MCU's own wake line proves the path where the MCU expects CMD12/00. Any other
   /// wake after CMD12/01 leaves the MCU's state unknown until a full status.
-  ResumeAction resumed(bool expected_wake, bool gpio_wake) {
+  /// keep_consent: the network stays connected during standby and the module woke on its own (timer or network
+  /// data) while the MCU still sleeps; the consent and the sent CMD12/01 stay valid, so the module may sleep again
+  /// without a new request.
+  ResumeAction resumed(bool expected_wake, bool gpio_wake, bool keep_consent = false) {
+    if (keep_consent && this->notified_ && expected_wake && !gpio_wake && !this->recovery_required_) {
+      this->deferred_ = false;
+      return ResumeAction::RESUME_ACTION_KEEP_CONSENT;
+    }
     const bool had_notification = this->notified_;
     this->requested_ = false;
     this->notified_ = false;

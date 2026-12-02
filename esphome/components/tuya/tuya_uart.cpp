@@ -61,8 +61,17 @@ void TuyaUART::setup() {
 
 void TuyaUART::loop() {
 #ifdef USE_TUYA_LOW_POWER
-  if (this->available() != 0)
+  // After an RX overflow or a framing error, drop what is waiting rather than accept a damaged MCU frame
+  if (this->check_low_power_uart_rx_errors_())
+    this->discard_available();
+  if (this->available() != 0) {
+    // Any byte that arrived, not only a complete frame, stops a pending sleep handshake
     this->on_low_power_rx_byte_();
+    // A partial frame left over from a quiet line, e.g. from an MCU that fell asleep mid-frame, must not swallow
+    // the header of a new frame the MCU sends on its own
+    if (App.get_loop_component_start_time() - this->last_rx_char_timestamp_ >= RECEIVE_TIMEOUT)
+      this->reader_.drop_kept();
+  }
 #endif
   auto handler = [this](const uint8_t *frame, size_t len) { return this->handle_frame_(frame, len); };
   // Holds commands back for the whole read, the idle search and its log lines included
@@ -73,7 +82,7 @@ void TuyaUART::loop() {
 #ifdef USE_TUYA_LOW_POWER
   this->loop_low_power_();
 #else
-  process_command_queue_();
+  this->process_command_queue_();
 #endif
 }
 
@@ -86,8 +95,7 @@ void TuyaUART::dump_config() {
 void TuyaUART::dump_mcu_config_() {
   ESP_LOGCONFIG(TAG, "Tuya:");
 #ifdef USE_TUYA_LOW_POWER
-  ESP_LOGCONFIG(TAG, "  Protocol: low_power");
-  this->dump_low_power_autobaud_();
+  this->dump_low_power_config_();
 #endif
   if (this->init_state_ != TuyaInitState::INIT_DONE) {
     if (this->init_failed_) {
@@ -135,7 +143,7 @@ bool TuyaUART::handle_frame_(const uint8_t *frame, size_t len) {
   const uint8_t version = frame[2];
   const uint8_t command = frame[3];
 #ifdef USE_TUYA_LOW_POWER
-  // Low-power MCUs frame with version 0 or 3
+  // The HC32 firmware 1.3.1 sends version 0; other TRV16 MCU firmware sends version 3 like standard Tuya MCUs.
   if (version != 0 && version != 3) {
     ESP_LOGW(TAG, "Invalid low-power MCU frame version: %u", version);
     return false;
@@ -275,6 +283,7 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
         this->mark_initialized_();
       }
       this->handle_datapoints_(buffer, len);
+      this->notify_mcu_ready_();
 
       if (command_type == TuyaCommandType::DATAPOINT_REPORT_SYNC) {
         this->send_command_(

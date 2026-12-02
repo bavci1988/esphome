@@ -14,13 +14,16 @@ namespace esphome::tuya {
 /// - Enter standby only while standby_requested() and after low_power_prepare_for_standby() returned true. It
 ///   returns false once on purpose right after it sent CMD12/01; after every false return, call
 ///   low_power_standby_cancelled() and try again later.
-/// - After a standby, call low_power_standby_resumed() and clear the own standby request.
+/// - After a standby, call low_power_standby_resumed() and clear the own standby request. With
+///   standby_keeps_network(), a resume may ask for the standby again at once (the MCU's consent is kept).
 /// - Everything runs on the main loop thread.
 /// Without a host every sleep request of the MCU is answered with "busy".
 class TuyaLowPowerHost {
  public:
   /// Whether the MCU link is idle and in sync, so sleep is allowed from its side.
   virtual void set_mcu_synchronized(bool synchronized) = 0;
+  /// Monotonic count of received bytes lost or damaged by the MCU UART; 0 if the platform cannot tell.
+  virtual uint32_t uart_rx_error_count() const { return 0; }
   /// An update is being written, so the module must stay awake.
   virtual bool ota_busy() const = 0;
 
@@ -44,6 +47,9 @@ class TuyaLowPowerHost {
   virtual bool standby_requested() const = 0;
   /// Whether the platform is taking the network down on purpose for a standby.
   virtual bool network_quiescing() const = 0;
+  /// Whether the network stays connected during standby, so a timer or received network data can wake the module
+  /// while the MCU still sleeps.
+  virtual bool standby_keeps_network() const { return false; }
   /// Maps the wake lines named in the MCU's product info (pin numbers of the module the MCU firmware was
   /// written for) to this module. With create_mcu_wake_output, also sets up the output to the MCU's wake line
   /// (see mcu_wake_output()). Returns the wake input in standby_wake_pin() numbering, or -1.

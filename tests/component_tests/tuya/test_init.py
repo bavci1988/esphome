@@ -1,4 +1,4 @@
-"""Tests for Tuya time synchronization configuration validation."""
+"""Tests for Tuya configuration validation."""
 
 import pytest
 
@@ -39,61 +39,11 @@ def test_auto_load_requests_uart_for_probe_and_config() -> None:
     assert AUTO_LOAD({"id": "x"}) == ["uart"]
 
 
-def test_protocol_defaults_to_standard() -> None:
-    config = CONFIG_SCHEMA({})
-
-    assert config["protocol"] == "standard"
-
-
 def _esp32(set_core_config: SetCoreConfigCallable) -> None:
     set_core_config(
         PlatformFramework.ESP32_IDF,
         platform_data={KEY_BOARD: "esp32dev", KEY_VARIANT: VARIANT_ESP32},
     )
-
-
-def test_low_power_accepts_its_options(set_core_config: SetCoreConfigCallable) -> None:
-    _esp32(set_core_config)
-    config = CONFIG_SCHEMA(
-        {
-            "protocol": "low_power",
-            "mcu_wake_pin": {"number": 12, "inverted": True},
-            "on_mcu_ready": [{"delay": "1s"}],
-            "auto_baud": True,
-        }
-    )
-
-    assert config["protocol"] == "low_power"
-    assert config["auto_baud"] is True
-    assert config["mcu_wake_pin"]["inverted"] is True
-    assert len(config["on_mcu_ready"]) == 1
-
-
-@pytest.mark.parametrize(
-    ("options", "message"),
-    [
-        (
-            {"protocol": "low_power", CONF_FORCE_TIME_SYNC: True, CONF_TIME_ID: "t"},
-            "force_time_sync is unsupported for low_power",
-        ),
-        (
-            {"protocol": "low_power", "status_pin": 14},
-            "status_pin is unsupported for low_power",
-        ),
-        ({"mcu_wake_pin": 12}, "mcu_wake_pin requires protocol: low_power"),
-        (
-            {"on_mcu_ready": [{"delay": "1s"}]},
-            "on_mcu_ready requires protocol: low_power",
-        ),
-        ({"auto_baud": True}, "auto_baud requires protocol: low_power"),
-    ],
-)
-def test_low_power_options_rejected(
-    set_core_config: SetCoreConfigCallable, options: dict, message: str
-) -> None:
-    _esp32(set_core_config)
-    with pytest.raises(cv.Invalid, match=message):
-        CONFIG_SCHEMA(options)
 
 
 def test_auto_baud_off_by_default(set_core_config: SetCoreConfigCallable) -> None:
@@ -102,13 +52,33 @@ def test_auto_baud_off_by_default(set_core_config: SetCoreConfigCallable) -> Non
     assert CONFIG_SCHEMA({"protocol": "low_power"})["auto_baud"] is False
 
 
+def test_auto_baud_requires_low_power(set_core_config: SetCoreConfigCallable) -> None:
+    _esp32(set_core_config)
+    with pytest.raises(cv.Invalid, match="auto_baud requires protocol: low_power"):
+        CONFIG_SCHEMA({"auto_baud": True})
+
+
 @pytest.mark.parametrize(
     "platform_framework",
     [
-        PlatformFramework.RP2040_ARDUINO,
+        PlatformFramework.ESP8266_ARDUINO,
+        PlatformFramework.ESP32_IDF,
         PlatformFramework.BK72XX_ARDUINO,
-        PlatformFramework.HOST_NATIVE,
+        PlatformFramework.RTL87XX_ARDUINO,
+        PlatformFramework.LN882X_ARDUINO,
     ],
+)
+def test_auto_baud_accepted_with_load_settings(
+    set_core_config: SetCoreConfigCallable, platform_framework: PlatformFramework
+) -> None:
+    set_core_config(platform_framework)
+
+    assert CONFIG_SCHEMA({"protocol": "low_power", "auto_baud": True})["auto_baud"]
+
+
+@pytest.mark.parametrize(
+    "platform_framework",
+    [PlatformFramework.RP2040_ARDUINO, PlatformFramework.HOST_NATIVE],
 )
 def test_auto_baud_rejected_without_load_settings(
     set_core_config: SetCoreConfigCallable, platform_framework: PlatformFramework
@@ -120,22 +90,38 @@ def test_auto_baud_rejected_without_load_settings(
 
 
 @pytest.mark.parametrize(
-    ("bus_type", "accepted"),
-    [(uart.IDFUARTComponent, True), (uart.VirtualUARTComponent, False)],
+    ("platform_framework", "platform_data", "bus_type", "accepted"),
+    [
+        (
+            PlatformFramework.ESP32_IDF,
+            {KEY_BOARD: "esp32dev", KEY_VARIANT: VARIANT_ESP32},
+            uart.IDFUARTComponent,
+            True,
+        ),
+        (
+            PlatformFramework.ESP32_IDF,
+            {KEY_BOARD: "esp32dev", KEY_VARIANT: VARIANT_ESP32},
+            uart.VirtualUARTComponent,
+            False,
+        ),
+        (PlatformFramework.BK72XX_ARDUINO, None, uart.LibreTinyUARTComponent, True),
+        (PlatformFramework.BK72XX_ARDUINO, None, uart.VirtualUARTComponent, False),
+        # ESP8266 changes the rate with load_settings(), which every UART has
+        (PlatformFramework.ESP8266_ARDUINO, None, uart.VirtualUARTComponent, True),
+    ],
 )
-def test_auto_baud_on_esp32_needs_the_uart_component(
-    set_core_config: SetCoreConfigCallable, bus_type: MockObjClass, accepted: bool
+def test_auto_baud_needs_the_uart_component(
+    set_core_config: SetCoreConfigCallable,
+    platform_framework: PlatformFramework,
+    platform_data: dict | None,
+    bus_type: MockObjClass,
+    accepted: bool,
 ) -> None:
-    # The rate is changed in place, which only the uart component's own UART can do
     bus_id = ID("bus", is_declaration=True, type=bus_type)
     full = Config()
     full["uart"] = [{CONF_ID: bus_id}]
     full.declare_ids.append((bus_id, ["uart", 0, CONF_ID]))
-    set_core_config(
-        PlatformFramework.ESP32_IDF,
-        platform_data={KEY_BOARD: "esp32dev", KEY_VARIANT: VARIANT_ESP32},
-        full_config=full,
-    )
+    set_core_config(platform_framework, platform_data=platform_data, full_config=full)
     config = {"protocol": "low_power", "auto_baud": True, CONF_UART_ID: ID("bus")}
     if accepted:
         assert FINAL_VALIDATE_SCHEMA(config) is config

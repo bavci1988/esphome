@@ -2,6 +2,7 @@ from esphome import automation, final_validate as fv, pins
 from esphome.automation import parent_ref
 import esphome.codegen as cg
 from esphome.components import time, uart
+from esphome.config import iter_ids
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ID,
@@ -33,13 +34,14 @@ CONF_ON_MCU_READY = "on_mcu_ready"
 CONF_DATAPOINT_TYPE = "datapoint_type"
 CONF_STATUS_PIN = "status_pin"
 CONF_FORCE_TIME_SYNC = "force_time_sync"
-CONF_MCU_WAKE_PIN = "mcu_wake_pin"
 CONF_AUTO_BAUD = "auto_baud"
+CONF_MCU_WAKE_PIN = "mcu_wake_pin"
 
 tuya_ns = cg.esphome_ns.namespace("tuya")
 TuyaDatapointType = tuya_ns.enum("TuyaDatapointType", is_class=True)
 Tuya = tuya_ns.class_("Tuya", cg.Component)
 TuyaUART = tuya_ns.class_("TuyaUART", Tuya, uart.UARTDevice)
+TuyaRefreshAction = tuya_ns.class_("TuyaRefreshAction", automation.Action)
 
 TuyaDatapoint = tuya_ns.struct("TuyaDatapoint")
 
@@ -99,18 +101,20 @@ def _validate_time_options(config: ConfigType) -> ConfigType:
             "status_pin is unsupported for low_power; wake is configured separately",
             path=[CONF_STATUS_PIN],
         )
-    for key in (CONF_MCU_WAKE_PIN, CONF_ON_MCU_READY):
-        if key in config and config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
-            raise cv.Invalid(f"{key} requires protocol: low_power", path=[key])
+    if CONF_MCU_WAKE_PIN in config and config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
+        raise cv.Invalid(
+            f"{CONF_MCU_WAKE_PIN} requires protocol: low_power",
+            path=[CONF_MCU_WAKE_PIN],
+        )
     if config[CONF_AUTO_BAUD]:
         if config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
             raise cv.Invalid(
                 f"{CONF_AUTO_BAUD} requires protocol: low_power", path=[CONF_AUTO_BAUD]
             )
-        # Changing the rate at run time needs UARTComponent::load_settings()
-        if not (CORE.is_esp8266 or CORE.is_esp32):
+        # Changing the rate at run time needs the UART's load_settings() or apply_settings_live()
+        if not (CORE.is_esp8266 or CORE.is_esp32 or CORE.is_libretiny):
             raise cv.Invalid(
-                f"{CONF_AUTO_BAUD} is only supported on ESP8266 and ESP32",
+                f"{CONF_AUTO_BAUD} is only supported on ESP8266, ESP32 and LibreTiny",
                 path=[CONF_AUTO_BAUD],
             )
     return config
@@ -162,22 +166,6 @@ def _validate_config(value: ConfigType | AutoLoad) -> ConfigType | AutoLoad | cv
 CONFIG_SCHEMA = _validate_config
 
 
-def _final_validate(config: ConfigType | AutoLoad) -> ConfigType | AutoLoad:
-    # On ESP32 the rate is changed in place, which only the uart component's own UART can do
-    if isinstance(config, AutoLoad) or not config[CONF_AUTO_BAUD] or not CORE.is_esp32:
-        return config
-    bus = fv.get_declaring_config(config[CONF_UART_ID])
-    if not bus[CONF_ID].type.inherits_from(uart.IDFUARTComponent):
-        raise cv.Invalid(
-            f"{CONF_AUTO_BAUD} needs a UART of the uart component on ESP32",
-            path=[CONF_AUTO_BAUD],
-        )
-    return config
-
-
-FINAL_VALIDATE_SCHEMA = _final_validate
-
-
 async def setup_tuya(var: MockObj, config: ConfigType) -> None:
     """Apply the base-class options; called from a transport's to_code()."""
     for dp in config.get(CONF_IGNORE_MCU_UPDATE_ON_DATAPOINTS, []):
@@ -222,3 +210,53 @@ def FILTER_SOURCE_FILES() -> list[str]:
     if isinstance(CORE.config.get(DOMAIN), AutoLoad):
         return ["tuya_uart.cpp", "tuya_uart.h"]
     return []
+
+
+def _validate_refresh_actions(config: ConfigType) -> None:
+    """Reject tuya.refresh unless the referenced Tuya hub uses low_power."""
+    full_config = fv.full_config.get()
+    for tuya_id, path in iter_ids(full_config):
+        if len(path) < 2 or path[-2:] != ["tuya.refresh", CONF_TUYA_ID]:
+            continue
+        hub = fv.get_declaring_config(tuya_id, full_config)
+        if hub.get(CONF_PROTOCOL) != PROTOCOL_LOW_POWER:
+            with cv.prepend_path([cv.ROOT_CONFIG_PATH, *path]):
+                raise cv.Invalid("tuya.refresh requires protocol: low_power")
+
+
+def _validate_auto_baud_uart(config: ConfigType | AutoLoad) -> None:
+    """On ESP32 and LibreTiny the rate is changed by the uart component's own UART class."""
+    if isinstance(config, AutoLoad) or not config[CONF_AUTO_BAUD]:
+        return
+    if CORE.is_esp32:
+        uart_class = uart.IDFUARTComponent
+    elif CORE.is_libretiny:
+        uart_class = uart.LibreTinyUARTComponent
+    else:
+        return
+    bus = fv.get_declaring_config(config[CONF_UART_ID])
+    if not bus[CONF_ID].type.inherits_from(uart_class):
+        raise cv.Invalid(
+            f"{CONF_AUTO_BAUD} needs a UART of the uart component on this platform",
+            path=[CONF_AUTO_BAUD],
+        )
+
+
+def _final_validate(config: ConfigType | AutoLoad) -> ConfigType | AutoLoad:
+    _validate_refresh_actions(config)
+    _validate_auto_baud_uart(config)
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
+
+
+@automation.register_action(
+    "tuya.refresh",
+    TuyaRefreshAction,
+    cv.Schema({cv.Required(CONF_TUYA_ID): cv.use_id(TuyaUART)}),
+    synchronous=True,
+)
+async def tuya_refresh_to_code(config, action_id, template_arg, args):
+    parent = await cg.get_variable(config[CONF_TUYA_ID])
+    return cg.new_Pvariable(action_id, template_arg, parent)
