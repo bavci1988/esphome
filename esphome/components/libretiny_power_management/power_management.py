@@ -1,5 +1,7 @@
 """Light sleep with the Wi-Fi link kept up, for LibreTiny chips."""
 
+import logging
+
 from esphome import final_validate as fv, pins
 import esphome.codegen as cg
 from esphome.components import (
@@ -19,6 +21,8 @@ from esphome.types import ConfigType
 
 from . import DOMAIN
 
+_LOGGER = logging.getLogger(__name__)
+
 CODEOWNERS = ["@bavci1988"]
 DEPENDENCIES = ["libretiny"]
 
@@ -36,6 +40,11 @@ CONF_HTTP_ID = "http_id"
 CONF_MQTT_ID = "mqtt_id"
 CONF_MDNS_ID = "mdns_id"
 CONF_OTA_ID = "ota_id"
+CONF_HA_WIFI_FW_KEEPALIVE = "ha_wifi_fw_keepalive"
+CONF_PING_INTERVAL = "ping_interval"
+CONF_HOST_SLEEP = "host_sleep"
+CONF_LOAD_AT_BOOT = "load_at_boot"
+CONF_FIRMWARE_ID = "firmware_id"
 
 NETWORK_STAY_CONNECTED = "stay_connected"
 NETWORK_SUSPEND = "suspend"
@@ -61,6 +70,35 @@ StandbyHTTP = ns.class_("StandbyHTTP", cg.Component)
 StandbyMQTT = ns.class_("StandbyMQTT", cg.Component)
 StandbyMDNS = ns.class_("StandbyMDNS", cg.Component)
 StandbyOTAGuard = ns.class_("StandbyOTAGuard", cg.Component)
+XR806WiFiKeepalive = ns.class_("XR806WiFiKeepalive", cg.Component)
+XR806WlanFirmwareSwap = ns.class_("XR806WlanFirmwareSwap", cg.Component)
+
+# XR806: the API connection is handed to the changed WLAN firmware's TCP keepalive, which sends a list of
+# pre-encrypted PingResponses while the CPU sleeps; after the wake the host takes the connection back where the
+# firmware left it. Frames the firmware can send in one sleep: its list holds 30 frames of an encrypted PingResponse
+# (XR806_KEEPALIVE_FRAME_BYTES), and one stays with the host to answer Home Assistant's ping.
+HA_KEEPALIVE_MAX_FRAMES = 29
+# The firmware stops this long before wake_after, so that Home Assistant's own ping wakes the host (two
+# PEER_IDLE_PING_MS in xr806_wifi_keepalive.cpp).
+HA_PING_WAIT_S = 40
+HA_WIFI_FW_KEEPALIVE_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(): cv.declare_id(XR806WiFiKeepalive),
+        cv.GenerateID(CONF_FIRMWARE_ID): cv.declare_id(XR806WlanFirmwareSwap),
+        # Home Assistant pings after 20 s without a message from the device; the host also needs a few seconds
+        # before standby (PEER_PING_LIMIT_MS). With 12 s a host that is awake for 5 s has to send one more
+        # PingResponse and wait before every standby.
+        cv.Optional(CONF_PING_INTERVAL, default="10s"): cv.All(
+            cv.positive_time_period_seconds,
+            cv.Range(min=cv.TimePeriod(seconds=1), max=cv.TimePeriod(seconds=12)),
+        ),
+        cv.Optional(CONF_HOST_SLEEP, default=True): cv.boolean,
+        # False: boot with the stock WLAN firmware and load the changed one a minute later, so a broken firmware
+        # still leaves time for an OTA update. True: load it at boot; after three starts without a confirmed
+        # connection the stock firmware is used until the next update.
+        cv.Optional(CONF_LOAD_AT_BOOT, default=False): cv.boolean,
+    }
+)
 
 
 def _time_range(minimum: cv.TimePeriod, maximum: cv.TimePeriod) -> cv.All:
@@ -96,6 +134,7 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional(CONF_SLEEP_INTERVAL, default=1): cv.int_range(min=1, max=30),
             cv.Optional(CONF_LISTEN_INTERVAL, default=0): cv.int_range(min=0, max=30),
+            cv.Optional(CONF_HA_WIFI_FW_KEEPALIVE): HA_WIFI_FW_KEEPALIVE_SCHEMA,
             cv.Optional(CONF_LOOP_INTERVAL): _time_range(
                 cv.TimePeriod(milliseconds=16), cv.TimePeriod(seconds=10)
             ),
@@ -107,6 +146,38 @@ CONFIG_SCHEMA = cv.All(
 
 def _sleep_mode() -> str | None:
     return FAMILY_SLEEP.get(libretiny.get_libretiny_family())
+
+
+def _final_validate_ha_wifi_fw_keepalive(config: ConfigType, family: str) -> None:
+    if (keepalive := config.get(CONF_HA_WIFI_FW_KEEPALIVE)) is None:
+        return
+    if family != FAMILY_XR806:
+        raise cv.Invalid(
+            f"{CONF_HA_WIFI_FW_KEEPALIVE} is only available on XR806",
+            path=[CONF_HA_WIFI_FW_KEEPALIVE],
+        )
+    if config[CONF_NETWORK] != NETWORK_STAY_CONNECTED:
+        raise cv.Invalid(
+            f"{CONF_HA_WIFI_FW_KEEPALIVE} needs {CONF_NETWORK}: {NETWORK_STAY_CONNECTED}",
+            path=[CONF_HA_WIFI_FW_KEEPALIVE],
+        )
+    if "api" not in fv.full_config.get():
+        raise cv.Invalid(
+            f"{CONF_HA_WIFI_FW_KEEPALIVE} needs api", path=[CONF_HA_WIFI_FW_KEEPALIVE]
+        )
+    # The firmware sends a frame every ping_interval until HA_PING_WAIT_S before wake_after, and its frame list
+    # is limited. With Home Assistant connected, a longer sleep ends when the list is used up.
+    interval_s = keepalive[CONF_PING_INTERVAL].total_seconds
+    longest_s = HA_PING_WAIT_S + interval_s * HA_KEEPALIVE_MAX_FRAMES
+    if config[CONF_WAKE_AFTER].total_milliseconds > longest_s * 1000:
+        _LOGGER.warning(
+            "%s needs more than %d keepalive frames at a ping_interval of %d s; while Home Assistant is "
+            "connected the device wakes after about %d s",
+            CONF_WAKE_AFTER,
+            HA_KEEPALIVE_MAX_FRAMES,
+            interval_s,
+            longest_s,
+        )
 
 
 _validate_single_instance = fv.unique_platform_key(
@@ -133,6 +204,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
             f"{CONF_LOOP_INTERVAL} applies only to chips that sleep by themselves",
             path=[CONF_LOOP_INTERVAL],
         )
+    _final_validate_ha_wifi_fw_keepalive(config, family)
     full_config = fv.full_config.get()
     if "uart" in full_config:
         raise cv.Invalid(
@@ -255,7 +327,22 @@ async def to_code(config: ConfigType) -> None:
         cg.add_define("USE_LIBRETINY_POWER_MANAGEMENT_HTTP")
         await _participant("standby_http.h", config[CONF_HTTP_ID])
     if "api" in CORE.config:
-        await _participant("standby_api.h", config[CONF_API_ID])
+        api_standby = await _participant("standby_api.h", config[CONF_API_ID])
+        if (keepalive := config.get(CONF_HA_WIFI_FW_KEEPALIVE)) is not None:
+            cg.add_define("USE_LIBRETINY_POWER_MANAGEMENT_WIFI_KEEPALIVE")
+            # LibreTiny builds the changed WLAN firmware and links it into the application
+            cg.add_platformio_option("board_build.xr806_wlan_keepalive", "yes")
+            if keepalive[CONF_LOAD_AT_BOOT]:
+                cg.add_define("USE_LIBRETINY_POWER_MANAGEMENT_WIFI_FW_AT_BOOT")
+                cg.add_platformio_option("board_build.xr806_wlan_fw_at_boot", "yes")
+            await _participant(
+                "xr806_wifi_keepalive.h",
+                keepalive[CONF_ID],
+                api_standby,
+                keepalive[CONF_PING_INTERVAL].total_seconds,
+                keepalive[CONF_HOST_SLEEP],
+            )
+            await _participant("xr806_wlan_fw_swap.h", keepalive[CONF_FIRMWARE_ID])
     if "mqtt" in CORE.config:
         await _participant("standby_mqtt.h", config[CONF_MQTT_ID])
     if "mdns" in CORE.config:

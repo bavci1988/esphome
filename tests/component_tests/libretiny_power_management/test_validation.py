@@ -13,9 +13,11 @@ from esphome.components.libretiny.const import (
     KEY_LIBRETINY,
 )
 from esphome.components.libretiny_power_management.power_management import (
+    CONF_HA_WIFI_FW_KEEPALIVE,
     CONF_LOOP_INTERVAL,
     CONF_MIN_AWAKE_TIME,
     CONF_NETWORK,
+    CONF_PING_INTERVAL,
     CONF_QUIET_TIME,
     CONF_SLEEP_INTERVAL,
     CONF_WAKE_AFTER,
@@ -103,6 +105,46 @@ def _config(**options: Any) -> ConfigType:
             {"wifi": {}, "ota": [{CONF_PLATFORM: "web_server"}]},
             nullcontext(),
             id="suspend_valid",
+        ),
+        pytest.param(
+            FAMILY_XR806,
+            _config(
+                **{
+                    CONF_HA_WIFI_FW_KEEPALIVE: {
+                        CONF_PING_INTERVAL: cv.TimePeriod(seconds=10)
+                    }
+                }
+            ),
+            WIFI_LIGHT | {"api": {}},
+            nullcontext(),
+            id="keepalive",
+        ),
+        pytest.param(
+            FAMILY_XR806,
+            _config(
+                **{
+                    CONF_HA_WIFI_FW_KEEPALIVE: {
+                        CONF_PING_INTERVAL: cv.TimePeriod(seconds=10)
+                    }
+                }
+            ),
+            WIFI_LIGHT,
+            pytest.raises(cv.Invalid, match="needs api"),
+            id="keepalive_no_api",
+        ),
+        pytest.param(
+            FAMILY_XR806,
+            _config(
+                **{
+                    CONF_NETWORK: NETWORK_SUSPEND,
+                    CONF_HA_WIFI_FW_KEEPALIVE: {
+                        CONF_PING_INTERVAL: cv.TimePeriod(seconds=10)
+                    },
+                }
+            ),
+            {"wifi": {}, "api": NO_REBOOT},
+            pytest.raises(cv.Invalid, match="needs network: stay_connected"),
+            id="keepalive_suspend",
         ),
         pytest.param(
             FAMILY_XR806,
