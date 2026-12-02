@@ -1,0 +1,17 @@
+# Sleep with the Wi-Fi link kept up, woken by the timer, a pin or received data
+wifi:
+  ssid: MySSID
+  password: password1
+  power_save_mode: light
+
+api:
+
+ota:
+  - platform: esphome
+
+power_management:
+  - platform: libretiny_power_management
+    wake_after: 3s
+    wakeup_pin: PA20
+    wakeup_edge: falling
+    sleep_interval: 3
