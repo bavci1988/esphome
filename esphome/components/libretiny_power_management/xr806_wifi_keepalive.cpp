@@ -392,8 +392,9 @@ void XR806WiFiKeepalive::disarm(const StandbyResume *event) {
     // After a planned wake the host sends only the spare frame; the driver's stay-awake wait covers that.
     if (this->frame_count_ - sent > 1)
       this->burst_ms_ = millis();
-    // Only after a sleep: a cancelled one sent nothing on the firmware's behalf, and the loop must not wait here
-    if (event != nullptr)
+    // Only after a sleep: a cancelled or refused one sent nothing on the firmware's behalf, and the loop must not
+    // wait here
+    if (event != nullptr && !event->refused)
       this->await_peer_message_();
     ESP_LOGD(TAG, "Resynced: lwIP sequence +%" PRIu32 " bytes, %" PRIu32 " held frames sent by the host",
              sent * this->frame_len_, this->frame_count_ - sent);
