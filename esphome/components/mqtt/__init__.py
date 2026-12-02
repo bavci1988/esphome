@@ -134,6 +134,17 @@ DISCOVERY_PREFIX_MAX_LEN = 64  # Default is "homeassistant" (13 chars)
 MQTT_DEFAULT_TOPIC_MAX_LEN = 248
 
 
+def configured_keepalive() -> cv.TimePeriod | None:
+    """Return the MQTT keepalive, for final validation; None without mqtt.
+
+    The client pings once a keepalive has passed without other traffic, and brokers drop it after 1.5
+    keepalives without a message.
+    """
+    if (config := fv.full_config.get().get(DOMAIN)) is None:
+        return None
+    return config[CONF_KEEPALIVE]
+
+
 def validate_message_just_topic(value):
     value = cv.publish_topic(value)
     return MQTT_MESSAGE_BASE({CONF_TOPIC: value})
