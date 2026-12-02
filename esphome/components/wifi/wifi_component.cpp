@@ -702,6 +702,41 @@ void WiFiComponent::setup() {
   }
 #endif
 
+  // Once, before any enable: a start() from enable() would allocate new preference backends, and after a saved
+  // network was loaded it would read other keys. wifi.configure may also set a network before the first start().
+  uint32_t hash = this->has_sta() ? App.get_config_version_hash() : 88491487UL;
+
+  this->pref_ = global_preferences->make_preference<wifi::SavedWifiSettings>(hash, true);
+#ifdef USE_WIFI_FAST_CONNECT
+#ifdef USE_WIFI_FAST_CONNECT_IN_FLASH
+  const bool fast_connect_in_flash = true;
+#else
+  const bool fast_connect_in_flash = false;
+#endif
+  this->fast_connect_pref_ =
+      global_preferences->make_preference<wifi::SavedWifiFastConnectSettings>(hash + 1, fast_connect_in_flash);
+#endif
+#ifdef USE_WIFI_LEASE_CACHE
+#ifdef USE_WIFI_LEASE_CACHE_IN_FLASH
+  const bool lease_cache_in_flash = true;
+#else
+  const bool lease_cache_in_flash = false;
+#endif
+  this->lease_cache_pref_ =
+      global_preferences->make_preference<wifi::SavedWifiLeaseSettings>(hash + 2, lease_cache_in_flash);
+#endif
+
+  // Only here: later the network in memory is current, e.g. one that wifi.configure set without saving it
+  SavedWifiSettings save{};
+  if (this->pref_.load(&save)) {
+    ESP_LOGD(TAG, "Loaded settings: %s", save.ssid);
+
+    WiFiAP sta{};
+    sta.set_ssid(save.ssid);
+    sta.set_password(save.password);
+    this->set_sta(sta);
+  }
+
   if (this->enable_on_boot_) {
 #ifdef USE_ESP32
     this->wifi_lazy_init_();
@@ -726,37 +761,6 @@ void WiFiComponent::start() {
   // The loop's time, not millis(): a wifi.enable from a trigger in this pass must not stamp a time after now
   this->set_last_connected_(App.get_loop_component_start_time());
 
-  uint32_t hash = this->has_sta() ? App.get_config_version_hash() : 88491487UL;
-
-  this->pref_ = global_preferences->make_preference<wifi::SavedWifiSettings>(hash, true);
-#ifdef USE_WIFI_FAST_CONNECT
-#ifdef USE_WIFI_FAST_CONNECT_IN_FLASH
-  const bool fast_connect_in_flash = true;
-#else
-  const bool fast_connect_in_flash = false;
-#endif
-  this->fast_connect_pref_ =
-      global_preferences->make_preference<wifi::SavedWifiFastConnectSettings>(hash + 1, fast_connect_in_flash);
-#endif
-#ifdef USE_WIFI_LEASE_CACHE
-#ifdef USE_WIFI_LEASE_CACHE_IN_FLASH
-  const bool lease_cache_in_flash = true;
-#else
-  const bool lease_cache_in_flash = false;
-#endif
-  this->lease_cache_pref_ =
-      global_preferences->make_preference<wifi::SavedWifiLeaseSettings>(hash + 2, lease_cache_in_flash);
-#endif
-
-  SavedWifiSettings save{};
-  if (this->pref_.load(&save)) {
-    ESP_LOGD(TAG, "Loaded settings: %s", save.ssid);
-
-    WiFiAP sta{};
-    sta.set_ssid(save.ssid);
-    sta.set_password(save.password);
-    this->set_sta(sta);
-  }
 #ifdef USE_WIFI_LEASE_CACHE
   // After the saved credentials: set_sta() clears the cache, and the lease belongs to that same network
   this->load_lease_settings_();
