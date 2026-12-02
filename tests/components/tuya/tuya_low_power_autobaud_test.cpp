@@ -7,7 +7,7 @@ namespace esphome::tuya::testing {
 
 using AutoBaud = TuyaLowPowerAutoBaud;
 
-static const std::string PRODUCT = R"({"p":"x"})";
+static const std::string PRODUCT = R"({"p":"abcdefgh","v":"1.0.0"})";
 
 static bool receive(AutoBaud &scan, uint8_t command, const std::string &payload, uint32_t now) {
   return scan.frame_received(command, reinterpret_cast<const uint8_t *>(payload.data()), payload.size(), now);
@@ -50,22 +50,56 @@ TEST(TuyaLowPowerAutoBaud, StartsAtTheConfiguredRate) {
   probe(scan, 0, 9600);
 }
 
+struct ProductCase {
+  const char *name;
+  uint8_t command;
+  std::string payload;
+  bool locks;
+};
+
+// Only a product info that the product parser accepts locks; any other frame keeps the rate and probes again
 TEST(TuyaLowPowerAutoBaud, LocksOnlyOnProductInfo) {
+  const ProductCase cases[] = {
+      {"version 0", 0x01, R"({"p":"abcdefgh","v":"1.0.0","m":0})", true},
+      {"version 3", 0x01, R"({"p":"kmzavs7l2zpvjcqr","v":"1.0.9","m":2,"mt":10,"n":0,"mwkpt":50})", true},
+      {"empty JSON", 0x01, "{}", false},
+      {"no version", 0x01, R"({"p":"abcdefgh"})", false},
+      {"too short", 0x01, "{", false},
+      {"not JSON", 0x01, "abcdefghijk}", false},
+      {"PID too long", 0x01, R"({"p":")" + std::string(49, 'a') + R"(","v":"1.0.0"})", false},
+      {"other command", 0x05, PRODUCT, false},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    AutoBaud scan;
+    scan.start(115200);
+    // Frames before the first probe count for nothing
+    EXPECT_FALSE(receive(scan, 0x01, PRODUCT, 0));
+    probe(scan, 0, 115200);
+    EXPECT_EQ(receive(scan, c.command, c.payload, 50), c.locks);
+    EXPECT_EQ(scan.locked(), c.locks);
+    EXPECT_EQ(scan.searching(), !c.locks);
+    if (c.locks) {
+      // After the lock nothing changes
+      EXPECT_FALSE(receive(scan, 0x05, "x", 500));
+      EXPECT_FALSE(scan.probe_due(1000, false));
+    } else {
+      // The frame proves the rate: the query goes out again at 115200 once the MCU pauses, and can still lock
+      EXPECT_FALSE(scan.probe_due(50 + AutoBaud::MIN_PROBE_GAP_MS - 1, false));
+      probe(scan, 50 + AutoBaud::MIN_PROBE_GAP_MS, 115200);
+      EXPECT_TRUE(receive(scan, 0x01, PRODUCT, 200));
+    }
+    EXPECT_EQ(scan.baud(), 115200u);
+  }
+}
+
+TEST(TuyaLowPowerAutoBaud, ProductInfoAfterOtherFramesInOneReadLocks) {
   AutoBaud scan;
-  scan.start(115200);
-  // Frames before the first probe count for nothing
-  EXPECT_FALSE(receive(scan, 0x01, PRODUCT, 0));
-  probe(scan, 0, 115200);
+  scan.start(9600);
+  probe(scan, 0, 9600);
   EXPECT_FALSE(receive(scan, 0x05, "x", 50));
-  EXPECT_FALSE(receive(scan, 0x01, "{", 55));     // Too short for JSON
-  EXPECT_FALSE(receive(scan, 0x01, "x}", 60));    // Not JSON
-  EXPECT_TRUE(receive(scan, 0x01, PRODUCT, 70));  // In the same read as the frames before it
-  EXPECT_TRUE(scan.locked());
-  EXPECT_FALSE(scan.searching());
-  EXPECT_EQ(scan.baud(), 115200u);
-  // After the lock nothing changes
-  EXPECT_FALSE(receive(scan, 0x05, "x", 500));
-  EXPECT_FALSE(scan.probe_due(1000, false));
+  EXPECT_FALSE(receive(scan, 0x01, "{}", 50));
+  EXPECT_TRUE(receive(scan, 0x01, PRODUCT, 50));
 }
 
 TEST(TuyaLowPowerAutoBaud, LateProductInfoStillLocks) {
@@ -73,8 +107,26 @@ TEST(TuyaLowPowerAutoBaud, LateProductInfoStillLocks) {
   scan.start(9600);
   probe(scan, 0, 9600);
   // The loop reads frames before it polls the scan, so the UART is still at 9600
-  EXPECT_TRUE(receive(scan, 0x01, "{}", 600));
+  EXPECT_TRUE(receive(scan, 0x01, PRODUCT, 600));
   EXPECT_EQ(scan.baud(), 9600u);
+}
+
+// The probe timeout, the RX grace and the pause before a new query each hold across the wrap of the millisecond
+// counter (start values put a different one across it)
+TEST(TuyaLowPowerAutoBaud, TimeoutsAcrossCounterWrap) {
+  for (const uint32_t start : {UINT32_MAX - 100, UINT32_MAX - 600, UINT32_MAX - 850}) {
+    SCOPED_TRACE(start);
+    AutoBaud scan;
+    scan.start(9600);
+    probe(scan, start, 9600);
+    EXPECT_FALSE(scan.probe_due(start + AutoBaud::PROBE_TIMEOUT_MS - 1, false));
+    EXPECT_FALSE(scan.probe_due(start + AutoBaud::PROBE_TIMEOUT_MS + AutoBaud::RX_GRACE_MS - 1, true));
+    const uint32_t next = start + AutoBaud::PROBE_TIMEOUT_MS + AutoBaud::RX_GRACE_MS;
+    probe(scan, next, 115200);
+    EXPECT_FALSE(receive(scan, 0x05, "x", next + 10));
+    EXPECT_FALSE(scan.probe_due(next + 10 + AutoBaud::MIN_PROBE_GAP_MS - 1, false));
+    probe(scan, next + 10 + AutoBaud::MIN_PROBE_GAP_MS, 115200);
+  }
 }
 
 TEST(TuyaLowPowerAutoBaud, EchoedProbeProvesNothing) {

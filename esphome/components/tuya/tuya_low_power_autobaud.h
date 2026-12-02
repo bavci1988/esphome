@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "tuya_low_power_product.h"
+
 namespace esphome::tuya {
 
 class TuyaLowPowerAutoBaud {
@@ -71,6 +73,7 @@ class TuyaLowPowerAutoBaud {
     return true;
   }
 
+  /// The product query went out at now, after any wake pulse; its timeout starts here.
   void probe_sent(uint32_t now) {
     this->waiting_ = true;
     this->rate_proven_ = false;
@@ -80,9 +83,11 @@ class TuyaLowPowerAutoBaud {
       ++this->rate_probes_;
   }
 
-  /// A whole frame with a valid checksum, received after a probe. True for the product info, which locks the rate.
-  /// Any other frame proves the rate and shows that the MCU is awake: the product query goes out again at this rate
-  /// once the MCU pauses, at the fast pace. A product info that follows in the same read still locks.
+  /// A whole frame with a valid checksum, received after a probe. True for a product info that
+  /// TuyaLowPowerProductInfo::parse() accepts, which locks the rate. Any other frame proves the rate and shows that
+  /// the MCU is awake: the product query goes out again at this rate once the MCU pauses, at the fast pace. A product
+  /// info that follows in the same read still locks. The loop reads frames before it polls probe_due(), so a frame
+  /// read in the pass in which the timeout ends still counts for the current rate.
   bool frame_received(uint8_t command, const uint8_t *payload, size_t len, uint32_t now) {
     if (this->state_ != State::STATE_SEARCHING || !this->waiting_)
       return false;
@@ -90,8 +95,8 @@ class TuyaLowPowerAutoBaud {
       // An empty CMD01 is the module's own probe, echoed from TX to RX
       if (len == 0)
         return false;
-      // The product info is JSON
-      if (len >= 2 && payload[0] == '{' && payload[len - 1] == '}') {
+      TuyaLowPowerProductInfo product{};
+      if (product.parse(payload, len)) {
         this->state_ = State::STATE_LOCKED;
         this->waiting_ = false;
         return true;

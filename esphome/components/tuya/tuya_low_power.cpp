@@ -255,6 +255,7 @@ void TuyaUART::poll_low_power_product_probe_() {
 void TuyaUART::send_product_query_now_(bool direct_probe) {
   if (direct_probe) {
     this->send_low_power_direct_(0x01, {});
+    this->low_power_autobaud_probe_sent_();  // The scan sends only direct probes
   } else {
     this->send_empty_command_(TuyaCommandType::PRODUCT_QUERY);
   }

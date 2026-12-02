@@ -31,19 +31,23 @@ bool TuyaUART::set_low_power_baud_rate_(uint32_t baud) {
   this->reader_.reset();  // A partial frame read at the old rate
 #ifdef USE_ESP32
   // Validation allows only the uart component's own UART here. This keeps its driver and buffers.
-  return static_cast<uart::IDFUARTComponent *>(this->parent_)->apply_settings_live() == ESP_OK;
-#else
-#ifdef USE_ESP8266
-  // This restarts the UART; the slow pace of the scan keeps that rare
+  if (static_cast<uart::IDFUARTComponent *>(this->parent_)->apply_settings_live() != ESP_OK)
+    return false;
+#elif defined(USE_ESP8266)
+  // Restarts the hardware or software UART and cannot fail; the slow pace of the scan keeps that rare
   this->parent_->load_settings(false);
 #endif
+  // Bytes received at the old rate could still form an answer that locks the wrong rate
+  this->discard_available();
   return true;  // Validation allows auto_baud only on ESP32 and ESP8266; the host tests only set the rate
-#endif
 }
 
 bool TuyaUART::poll_low_power_autobaud_() {
   if (!this->lp_autobaud_.searching())
     return true;
+  // The probe waits for its wake pulse; its timeout starts when it goes out (low_power_autobaud_probe_sent_)
+  if (this->lp_probe_pending_ != ProductProbe::PRODUCT_PROBE_NONE)
+    return false;
   const uint32_t now = App.get_loop_component_start_time();
   if (!this->lp_autobaud_.probe_due(now, this->reader_.receiving()))
     return false;
@@ -54,9 +58,15 @@ bool TuyaUART::poll_low_power_autobaud_() {
     this->lp_autobaud_.probe_sent(now);
     return false;
   }
-  this->lp_autobaud_.probe_sent(now);
   this->send_low_power_product_query_(true);
-  ESP_LOGV(LP_TAG, "Product query at %" PRIu32 " baud", baud);
+  return false;
+}
+
+void TuyaUART::low_power_autobaud_probe_sent_() {
+  if (!this->lp_autobaud_.searching())
+    return;
+  this->lp_autobaud_.probe_sent(App.get_loop_component_start_time());
+  ESP_LOGV(LP_TAG, "Product query at %" PRIu32 " baud", this->lp_autobaud_.baud());
   if (this->lp_autobaud_.slow() && !this->status_has_warning()) {
     ESP_LOGW(LP_TAG,
              "No product info at 9600 or 115200 baud; asking every %" PRIu32 " s, other rate every %" PRIu32 " min",
@@ -64,7 +74,6 @@ bool TuyaUART::poll_low_power_autobaud_() {
              TuyaLowPowerAutoBaud::SLOW_PROBE_TIMEOUT_MS * TuyaLowPowerAutoBaud::SLOW_RATE_PROBES / 60000);
     this->status_set_warning(LOG_STR("MCU baud rate not found"));
   }
-  return false;
 }
 
 bool TuyaUART::low_power_autobaud_frame_(uint8_t command, const uint8_t *buffer, size_t len) {

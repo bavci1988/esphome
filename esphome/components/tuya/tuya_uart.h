@@ -133,16 +133,18 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void finish_low_power_sync_();
   // auto_baud, in tuya_low_power_autobaud.cpp; without it the rate is fixed and these do nothing.
   // start: true when the scan sends the product query. poll: false until the rate is found, so nothing else is
-  // sent. frame: false for a frame the scan took, which is not handled further.
+  // sent. probe_sent: a CMD01 went out. frame: false for a frame the scan took, which is not handled further.
 #ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
   bool start_low_power_autobaud_();
   bool poll_low_power_autobaud_();
   bool set_low_power_baud_rate_(uint32_t baud);
+  void low_power_autobaud_probe_sent_();
   bool low_power_autobaud_frame_(uint8_t command, const uint8_t *buffer, size_t len);
   void dump_low_power_autobaud_();
 #else
   bool start_low_power_autobaud_() { return false; }
   bool poll_low_power_autobaud_() { return true; }
+  void low_power_autobaud_probe_sent_() {}
   bool low_power_autobaud_frame_(uint8_t /*command*/, const uint8_t * /*buffer*/, size_t /*len*/) { return true; }
   void dump_low_power_autobaud_() {}
 #endif

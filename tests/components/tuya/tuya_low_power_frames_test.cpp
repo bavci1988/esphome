@@ -61,7 +61,14 @@ class MockUART : public uart::UARTComponent {
     this->rx.erase(this->rx.begin(), this->rx.begin() + len);
     return true;
   }
-  size_t available() override { return this->rx.size(); }
+  // Bytes that arrive after the read of a loop pass: available() counts them from its next call on
+  std::vector<uint8_t> late;
+  size_t available() override {
+    const size_t count = this->rx.size();
+    this->rx.insert(this->rx.end(), this->late.begin(), this->late.end());
+    this->late.clear();
+    return count;
+  }
   bool peek_byte(uint8_t *data) override {
     if (this->rx.empty())
       return false;
@@ -132,6 +139,16 @@ class TuyaLowPowerFrames : public ::testing::Test {
   int ready_count_{0};
 };
 
+class FakePin final : public GPIOPin {
+ public:
+  void setup() override {}
+  void pin_mode(gpio::Flags flags) override {}
+  gpio::Flags get_flags() const override { return gpio::FLAG_OUTPUT; }
+  bool digital_read() override { return this->level; }
+  void digital_write(bool value) override { this->level = value; }
+  bool level{false};
+};
+
 // With auto_baud; the UART is configured for 9600 baud. The host has no load_settings(), so only the rate is set.
 class TuyaLowPowerAutoBaudFrames : public TuyaLowPowerFrames {
  protected:
@@ -149,6 +166,31 @@ class TuyaLowPowerAutoBaudFrames : public TuyaLowPowerFrames {
     EXPECT_EQ(sent[0].command, 0x01);
     EXPECT_EQ(this->uart_.get_baud_rate(), baud);
   }
+};
+
+class TuyaLowPowerAutoBaudWakeFrames : public TuyaLowPowerAutoBaudFrames {
+ protected:
+  void SetUp() override {
+    this->tuya_.set_mcu_wake_pin(&this->wake_pin_);
+    TuyaLowPowerAutoBaudFrames::SetUp();
+  }
+
+  // Steps 10 ms of loop time at a time until the probe goes out after its wake pulse; returns that loop time
+  uint32_t probe_after_pulse_(uint32_t now, uint32_t baud) {
+    this->step_(now);
+    EXPECT_TRUE(this->wake_pin_.level);
+    EXPECT_EQ(this->uart_.get_baud_rate(), baud);
+    for (int i = 0; i < 20 && this->uart_.tx.empty(); ++i) {
+      now += 10;
+      this->step_(now);
+    }
+    auto sent = this->uart_.sent();
+    EXPECT_EQ(sent.size(), 1u);
+    EXPECT_FALSE(this->wake_pin_.level);
+    return now;
+  }
+
+  FakePin wake_pin_;
 };
 
 }  // namespace
@@ -311,6 +353,51 @@ TEST_F(TuyaLowPowerAutoBaudFrames, ProductInfoLocksTheRate) {
   this->step_(1500);
   EXPECT_TRUE(this->uart_.sent().empty());
   EXPECT_EQ(this->uart_.get_baud_rate(), 115200u);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, RejectedProductInfoKeepsScanning) {
+  this->expect_probe_(10, 9600);
+  // The product parser rejects it: no lock and no product retry, the query goes out again at this rate
+  this->receive_(100, {0x00, 0x01, bytes("{}")});
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->expect_probe_(200, 9600);
+  this->receive_(300, {0x00, 0x01, bytes(R"({"p":"abcdefgh","v":"1.0.0"})")});
+  this->step_(310);
+  auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x02);
+  EXPECT_EQ(this->uart_.get_baud_rate(), 9600u);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, AnswerReadAtTheTimeoutLocks) {
+  this->expect_probe_(10, 9600);
+  // Read in the pass in which the timeout ends, before the scan is polled: 9600 is kept
+  this->receive_(510, {0x03, 0x01, bytes(R"({"p":"abcdefgh","v":"1.0.0"})")});
+  auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x02);
+  EXPECT_EQ(this->uart_.get_baud_rate(), 9600u);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, OldRateBytesAreDiscarded) {
+  this->expect_probe_(10, 9600);
+  // An answer at 9600 arrives after the read of the pass that changes the rate
+  this->uart_.late = encode({0x00, 0x01, bytes(R"({"p":"abcdefgh","v":"1.0.0"})")});
+  this->expect_probe_(510, 115200);
+  EXPECT_TRUE(this->uart_.rx.empty());
+  // It does not lock 115200: the scan goes back to 9600
+  this->step_(520);
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->expect_probe_(1010, 9600);
+}
+
+TEST_F(TuyaLowPowerAutoBaudWakeFrames, ProbeTimeoutStartsAfterTheWakePulse) {
+  const uint32_t sent_at = this->probe_after_pulse_(10, 9600);
+  EXPECT_GT(sent_at, 10u);
+  this->step_(sent_at + TuyaLowPowerAutoBaud::PROBE_TIMEOUT_MS - 1);
+  EXPECT_FALSE(this->wake_pin_.level);
+  EXPECT_EQ(this->uart_.get_baud_rate(), 9600u);
+  this->probe_after_pulse_(sent_at + TuyaLowPowerAutoBaud::PROBE_TIMEOUT_MS, 115200);
 }
 
 TEST_F(TuyaLowPowerAutoBaudFrames, OtherFrameKeepsTheRate) {
