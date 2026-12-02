@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from esphome import config_validation as cv
+from esphome import config_validation as cv, final_validate as fv
 from esphome.components.libretiny.const import (
     FAMILY_BK7231N,
     FAMILY_XR806,
@@ -20,6 +20,7 @@ from esphome.components.libretiny_power_management.power_management import (
     CONF_PING_INTERVAL,
     CONF_QUIET_TIME,
     CONF_SLEEP_INTERVAL,
+    CONF_TUYA_ID,
     CONF_TUYA_LOW_POWER,
     CONF_WAKE_AFTER,
     NETWORK_STAY_CONNECTED,
@@ -31,6 +32,7 @@ from esphome.const import (
     CONF_PLATFORM,
     CONF_POWER_SAVE_MODE,
     CONF_REBOOT_TIMEOUT,
+    CONF_UART_ID,
     CONF_WAKEUP_PIN,
     PlatformFramework,
 )
@@ -41,6 +43,8 @@ from tests.component_tests.types import SetCoreConfigCallable
 PM = {"power_management": [{CONF_PLATFORM: "libretiny_power_management"}]}
 WIFI_LIGHT = {"wifi": {CONF_POWER_SAVE_MODE: "LIGHT"}}
 NO_REBOOT = {CONF_REBOOT_TIMEOUT: cv.TimePeriod(seconds=0)}
+# The Tuya hub tuya_mcu talks on uart_bus
+TUYA_HUBS = {"tuya_mcu": {CONF_UART_ID: "uart_bus"}}
 
 
 def _config(**options: Any) -> ConfigType:
@@ -88,10 +92,31 @@ def _config(**options: Any) -> ConfigType:
         ),
         pytest.param(
             FAMILY_XR806,
-            _config(**{CONF_TUYA_LOW_POWER: {}}),
+            _config(
+                **{
+                    CONF_TUYA_LOW_POWER: {
+                        CONF_TUYA_ID: "tuya_mcu",
+                        CONF_UART_ID: "uart_bus",
+                    }
+                }
+            ),
             WIFI_LIGHT | {"uart": [{}]},
             nullcontext(),
             id="uart_tuya",
+        ),
+        pytest.param(
+            FAMILY_XR806,
+            _config(
+                **{
+                    CONF_TUYA_LOW_POWER: {
+                        CONF_TUYA_ID: "tuya_mcu",
+                        CONF_UART_ID: "uart_other",
+                    }
+                }
+            ),
+            WIFI_LIGHT | {"uart": [{}]},
+            pytest.raises(cv.Invalid, match="must be the UART of the Tuya hub"),
+            id="uart_tuya_other_bus",
         ),
         pytest.param(
             FAMILY_XR806,
@@ -178,6 +203,7 @@ def _config(**options: Any) -> ConfigType:
     ],
 )
 def test_final_validate(
+    monkeypatch: pytest.MonkeyPatch,
     set_core_config: SetCoreConfigCallable,
     family: str,
     config: ConfigType,
@@ -186,5 +212,6 @@ def test_final_validate(
 ) -> None:
     set_core_config(PlatformFramework.XR806_ARDUINO, full_config=PM | full_config)
     CORE.data[KEY_LIBRETINY] = {KEY_FAMILY: family}
+    monkeypatch.setattr(fv, "get_declaring_config", lambda id_: TUYA_HUBS[str(id_)])
     with expectation:
         _final_validate(config)

@@ -105,6 +105,8 @@ class StandbyController final : public power_management::PowerManagementComponen
   bool sleeps_on_request() const { return this->enter_mode_; }
   /// Time left until the timer wake of the current period. Network wakes do not restart the period.
   uint32_t timer_left_ms() const;
+  /// Time left on the wake timer of the sleep being entered, which scheduled work may have shortened; for its commit
+  uint32_t sleep_timer_left_ms() const;
 
   bool may_quiesce() const;
   bool services_quiesced() const;
@@ -162,6 +164,8 @@ class StandbyController final : public power_management::PowerManagementComponen
   uint32_t wake_after_ms_{3000};
   // millis() of the next timer wake; valid while timer_running_. millis() keeps counting while the chip sleeps.
   uint32_t timer_deadline_ms_{0};
+  // millis() at which the wake timer of the sleep being entered ends
+  uint32_t sleep_deadline_ms_{0};
   uint32_t quiet_ms_{250};
   uint32_t min_awake_ms_{5000};
   uint32_t boot_hold_ms_{0};

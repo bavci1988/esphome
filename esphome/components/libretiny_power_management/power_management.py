@@ -246,6 +246,16 @@ def _final_validate(config: ConfigType) -> ConfigType:
             f"{DOMAIN} with a uart bus needs {CONF_TUYA_LOW_POWER}: the MCU must agree before a sleep "
             "cuts off its transfers"
         )
+    # The host watches and switches the receiver of its uart_id, so it must be the bus the hub talks on
+    if (
+        low_power := config.get(CONF_TUYA_LOW_POWER)
+    ) is not None and not uart.subtree_references_uart(
+        fv.get_declaring_config(low_power[CONF_TUYA_ID]), str(low_power[CONF_UART_ID])
+    ):
+        raise cv.Invalid(
+            f"{CONF_UART_ID} must be the UART of the Tuya hub '{low_power[CONF_TUYA_ID]}'",
+            path=[CONF_TUYA_LOW_POWER, CONF_UART_ID],
+        )
     suspend = config[CONF_NETWORK] == NETWORK_SUSPEND
     # Only a station in power save mode stays associated while the chip sleeps
     if (
