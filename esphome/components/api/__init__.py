@@ -62,6 +62,7 @@ from esphome.core import (
     coroutine_with_priority,
 )
 from esphome.cpp_generator import Expression, MockObj, TemplateArgsType
+import esphome.final_validate as fv
 from esphome.helpers import fnv1_hash
 from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
 from esphome.types import ConfigFragmentType, ConfigType
@@ -158,6 +159,16 @@ DEFAULT_REBOOT_TIMEOUT = "15min"
 DEFAULT_BATCH_DELAY = "100ms"
 DEFAULT_LISTEN_BACKLOG = 4
 DEFAULT_KEEPALIVE = "60s"
+
+
+def configured_reboot_timeout() -> cv.TimePeriod | None:
+    """Return how long the device waits for an API client before it reboots, for final validation.
+
+    None without api; 0 when it never reboots.
+    """
+    if (config := fv.full_config.get().get(DOMAIN)) is None:
+        return None
+    return config[CONF_REBOOT_TIMEOUT]
 
 
 def _register_provisioning_source(config: ConfigType) -> ConfigType:

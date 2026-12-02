@@ -4,10 +4,10 @@ esphome:
 
 xr806:
   board: wxu
-  # Until a LibreTiny release has XR806
+  # Until a LibreTiny release has XR806, with the sleep API and the WLAN firmware keepalive
   framework:
     version: 1.14.0
-    source: https://github.com/bavci1988/libretiny.git#pr/xr806-family
+    source: https://github.com/bavci1988/libretiny.git#stack/all
 
 logger:
   level: VERY_VERBOSE

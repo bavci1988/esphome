@@ -1,0 +1,497 @@
+// Standby coordinator: no MCU protocol is handled here. The chip sleeps only when every transport owner has voted
+// idle and, on chips that sleep on request, every participant has prepared its IO.
+#include "esphome/core/defines.h"
+
+#ifdef USE_LIBRETINY_POWER_MANAGEMENT
+
+#include "standby_controller.h"
+
+#include <libretiny.h>
+
+#include "esphome/core/application.h"
+#include "esphome/core/hal.h"
+#include "esphome/core/log.h"
+
+#ifdef USE_LOGGER
+#include "esphome/components/logger/logger.h"
+#endif
+
+namespace esphome::libretiny_power_management {
+
+ESPHOME_LOG_TAG(TAG, "libretiny_pm");
+
+static_assert(StandbyState::WAKE_TIMER == LT_WAKE_TIMER && StandbyState::WAKE_PIN == LT_WAKE_PIN &&
+                  StandbyState::WAKE_WIFI == LT_WAKE_WIFI && StandbyState::WAKE_OTHER == LT_WAKE_OTHER,
+              "StandbyState wake bits must match lt_sleep.h");
+
+StandbyPolicy &standby_policy() {
+  static StandbyPolicy policy;
+  return policy;
+}
+
+static StandbyController *active_controller = nullptr;
+// Shortest timer wake, for a period that ran out while the chip was awake
+static constexpr uint32_t MIN_TIMER_MS = 50;
+// Services whose owners vote idle; the coordinator owns the other blockers
+static constexpr uint32_t SERVICES = StandbyPolicy::NETWORK_BUSY | StandbyPolicy::API_BUSY | StandbyPolicy::OTA_BUSY |
+                                     StandbyPolicy::MDNS_BUSY | StandbyPolicy::HTTP_BUSY | StandbyPolicy::MQTT_BUSY;
+static constexpr uint32_t OWNED_BY_COORDINATOR =
+    StandbyPolicy::SCHEDULER_BUSY | StandbyPolicy::WAKE_NOT_READY | StandbyPolicy::NOT_REQUESTED;
+
+#ifdef USE_LOGGER
+// The chip may stop the UART without waiting for the transmitter, which would cut off the last log line.
+// Bytes that can be queued: a 128-byte TX FIFO plus the shift register.
+static constexpr uint32_t LOG_UART_QUEUED_BYTES_MAX = 129;
+
+/// Waits until the log UART has sent every byte. False if it is still sending after the time that `bytes` need
+/// at the configured baud rate.
+static bool drain_log_uart(uint32_t bytes = LOG_UART_QUEUED_BYTES_MAX) {
+  if (logger::global_logger == nullptr || logger::global_logger->get_baud_rate() == 0)
+    return true;
+  const uint32_t baud = logger::global_logger->get_baud_rate();
+  // LibreTiny's logger UART selection counts from 1 (0 is the default port)
+  const uint8_t port = logger::global_logger->get_uart() - 1;
+  return lt_uart_wait_tx_done(port, bytes * 10 * 1000 / baud + 2);
+}
+#endif
+
+StandbyController *standby_controller() { return active_controller; }
+
+bool StandbyController::register_participant(StandbyParticipant *participant) {
+  if (participant == nullptr || this->busy_ || this->participant_count_ >= MAX_PARTICIPANTS)
+    return false;
+  for (size_t i = 0; i < this->participant_count_; ++i) {
+    if (this->participants_[i] == participant)
+      return false;
+  }
+  this->participants_[this->participant_count_++] = participant;
+  return true;
+}
+
+void StandbyController::request_preflight(bool requested) {
+  if (requested && !this->preflight_requested_)
+    this->preflight_since_ms_ = millis();
+  this->preflight_requested_ = requested;
+}
+
+bool StandbyController::services_quiesced() const {
+  return this->may_quiesce() && (standby_policy().blockers() & SERVICES) == 0;
+}
+
+void StandbyController::request_standby(bool requested) {
+  // Only the application or the MCU driver requests standby, never a periodic platform timer
+  auto &policy = standby_policy();
+  if (requested && !policy.standby_requested())
+    this->request_since_ms_ = millis();
+  policy.request_standby(requested);
+  // A driver that ends the standby times its next steps by the main loop, which must run at the normal rate again
+  if (!requested && this->auto_sleeping_)
+    this->leave_auto_standby_(false);
+}
+
+void StandbyController::setup() {
+  if (active_controller != nullptr) {
+    this->mark_failed(LOG_STR("Only one standby controller"));
+    return;
+  }
+  const uint32_t caps = lt_light_sleep_caps();
+  this->enter_mode_ = (caps & LT_SLEEP_CAP_ENTER) != 0;
+  if (!this->enter_mode_ && (caps & LT_SLEEP_CAP_AUTO) == 0) {
+    this->mark_failed(LOG_STR("The chip does not support light sleep"));
+    return;
+  }
+  active_controller = this;
+  auto &p = standby_policy();
+  p.request_standby(false);
+  p.set_scheduler_idle(false);
+  p.set_wake_source_ready(false);
+  // Only services absent from this build are idle from the start. A configured service has an owner that must
+  // vote idle; there is no "everything is idle" shortcut.
+  if (this->absent_services_ & StandbyPolicy::UART_BUSY)
+    p.set_uart_idle(true);
+  if (this->absent_services_ & StandbyPolicy::NETWORK_BUSY)
+    p.set_network_idle(true);
+  if (this->absent_services_ & StandbyPolicy::API_BUSY)
+    p.set_api_idle(true);
+  if (this->absent_services_ & StandbyPolicy::OTA_BUSY)
+    p.set_ota_idle(true);
+  if (this->absent_services_ & StandbyPolicy::MDNS_BUSY)
+    p.set_mdns_idle(true);
+  if (this->absent_services_ & StandbyPolicy::HTTP_BUSY)
+    p.set_http_idle(true);
+  if (this->absent_services_ & StandbyPolicy::MQTT_BUSY)
+    p.set_mqtt_idle(true);
+  if (this->external_sync_required_)
+    p.require_external_mcu(true);
+  if (this->enter_mode_) {
+    // Applied with the next connection; chips that sleep by themselves switch it with the standby rates
+    lt_wifi_set_sleep_interval(this->sleep_interval_, this->listen_interval_);
+  } else {
+    lt_light_sleep_allow(false);
+  }
+  this->state_.configure(this->quiet_ms_, this->min_awake_ms_);
+  this->state_.boot(millis());
+}
+
+void StandbyController::dump_config() {
+  ESP_LOGCONFIG(TAG,
+                "Standby:\n"
+                "  Mode: %s\n"
+                "  Timer: %" PRIu32 " ms; quiet: %" PRIu32 " ms; min awake: %" PRIu32 " ms\n"
+                "  Sleep interval: %u; listen interval: %u\n"
+                "  Network during standby: %s\n"
+                "  Requested by: %s; external sync: %s",
+                this->enter_mode_ ? LOG_STR_LITERAL("on request") : LOG_STR_LITERAL("by itself while idle"),
+                this->wake_after_ms_, this->quiet_ms_, this->min_awake_ms_, this->sleep_interval_,
+                this->listen_interval_,
+                this->stay_connected_ ? LOG_STR_LITERAL("stays connected") : LOG_STR_LITERAL("parked"),
+                this->self_request_ ? LOG_STR_LITERAL("itself") : LOG_STR_LITERAL("MCU driver"),
+                YESNO(this->external_sync_required_));
+  if (this->has_wake_pin())
+    ESP_LOGCONFIG(TAG, "  Wake pin: %u (%s edge)", this->wake_pin_,
+                  this->wake_falling_ ? LOG_STR_LITERAL("falling") : LOG_STR_LITERAL("rising"));
+  if (this->boot_hold_ms_ != 0)
+    ESP_LOGCONFIG(TAG, "  No standby before %" PRIu32 " s after boot (safe_mode boot check)",
+                  this->boot_hold_ms_ / 1000);
+}
+
+bool StandbyController::is_any_transport_unowned_() const {
+  if (!this->require_uart_participant_)
+    return false;
+  for (size_t i = 0; i < this->participant_count_; ++i) {
+    if (this->participants_[i]->owns_uart())
+      return false;
+  }
+  return true;
+}
+
+bool StandbyController::may_quiesce() const {
+  if (this->is_any_transport_unowned_())
+    return false;
+  const uint32_t required = SERVICES & ~this->absent_services_;
+  uint32_t registered = 0;
+  for (size_t i = 0; i < this->participant_count_; ++i) {
+    registered |= this->participants_[i]->owned_services();
+    if (!this->participants_[i]->may_quiesce())
+      return false;
+  }
+  // A configured service without an owner refuses standby; a missing owner is not "idle"
+  return (registered & required) == required;
+}
+
+void StandbyController::loop() {
+  if (this->busy_ || this->is_any_transport_unowned_())
+    return;
+  const uint32_t now = App.get_loop_component_start_time();
+  if (this->boot_hold_ms_ != 0) {
+    if (now < this->boot_hold_ms_) {
+      // A request made meanwhile waits; its timeouts start when the hold ends
+      this->request_since_ms_ = now;
+      this->preflight_since_ms_ = now;
+      return;
+    }
+    ESP_LOGD(TAG, "Boot hold of %" PRIu32 " s over; standby allowed", this->boot_hold_ms_ / 1000);
+    this->boot_hold_ms_ = 0;
+  }
+  if (this->self_request_ && !standby_policy().standby_requested())
+    this->request_standby(true);
+  if (this->preflight_requested_ && now - this->preflight_since_ms_ > HANDSHAKE_PREFLIGHT_TIMEOUT_MS) {
+    ESP_LOGW(TAG, "MCU service preflight expired without confirmed drain");
+    this->request_preflight(false);
+  }
+  if (this->enter_mode_) {
+    this->loop_enter_mode_(now);
+  } else {
+    this->loop_auto_mode_(now);
+  }
+}
+
+void StandbyController::loop_enter_mode_(uint32_t now) {
+  auto &p = standby_policy();
+  // With the link kept up no service is parked while a request waits, so a long wait costs nothing
+  if (!this->stay_connected_ && p.standby_requested() && now - this->request_since_ms_ > PREFLIGHT_TIMEOUT_MS) {
+    ESP_LOGW(TAG, "Standby preflight timed out; releasing service owners");
+    this->request_standby(false);
+    this->state_.postpone();
+  }
+  // Services cannot release their votes if the preflight runs only after every vote is already idle
+  const bool draining = p.standby_requested() || this->preflight_requested_;
+  for (size_t i = 0; i < this->participant_count_; ++i)
+    this->participants_[i]->standby_preflight(draining);
+  const bool all_owners_idle = (p.blockers() & ~OWNED_BY_COORDINATOR) == 0;
+  if (this->state_.due(now, p.generation(), p.standby_requested(), all_owners_idle))
+    this->attempt_standby_();
+}
+
+void StandbyController::loop_auto_mode_(uint32_t now) {
+  auto &p = standby_policy();
+  const bool requested = p.standby_requested();
+  for (size_t i = 0; i < this->participant_count_; ++i)
+    this->participants_[i]->standby_preflight(requested || this->preflight_requested_);
+  const uint32_t blockers = p.blockers();
+  if (this->auto_sleeping_) {
+    if (this->wake_pending_) {
+      this->leave_auto_standby_(true);
+    } else if ((blockers & StandbyPolicy::OTA_BUSY) != 0) {
+      // An update must not be interrupted by a sleep
+      this->leave_auto_standby_(false);
+      p.request_standby(false);
+    } else {
+      // The chip wakes for every packet and timer by itself, so a busy owner only needs the normal rates
+      this->set_auto_slow_rates_((blockers & ~OWNED_BY_COORDINATOR) == 0);
+    }
+    return;
+  }
+  this->wake_pending_ = false;
+  const bool all_owners_idle = (blockers & ~OWNED_BY_COORDINATOR) == 0;
+  if (this->state_.due(now, p.generation(), requested, all_owners_idle))
+    this->attempt_auto_standby_();
+}
+
+void StandbyController::attempt_auto_standby_() {
+  size_t prepared = 0;
+  bool ready = true;
+  for (size_t i = 0; i < this->participant_count_ && ready; ++i) {
+    ++prepared;
+    ready = this->participants_[i]->prepare_for_standby();
+  }
+  if (!ready || !standby_policy().standby_requested()) {
+    this->cancel_prepared_(prepared);
+    this->state_.postpone();
+    return;
+  }
+  for (size_t i = 0; i < this->participant_count_; ++i)
+    this->participants_[i]->standby_committing();
+  this->wake_pending_ = false;
+  lt_light_sleep_allow(true);
+  this->auto_sleeping_ = true;
+  this->set_auto_slow_rates_(true);
+  ESP_LOGD(TAG, "Standby: the chip may sleep, Wi-Fi stays connected");
+}
+
+void StandbyController::leave_auto_standby_(bool woken) {
+  lt_light_sleep_allow(false);
+  this->auto_sleeping_ = false;
+  this->wake_pending_ = false;
+  this->set_auto_slow_rates_(false);
+  const uint32_t now = millis();
+  this->state_.finished(now, true);
+  standby_policy().request_standby(false);
+  if (!woken) {
+    // The request ended or an update started: the driver that ended it knows what to tell its peer
+    ESP_LOGD(TAG, "Standby ended without a wake");
+    return;
+  }
+  StandbyResume resume{};
+  resume.reason = StandbyState::WAKE_PIN;
+  resume.expected_source = true;
+  resume.wake_gpio = true;
+  for (size_t i = 0; i < this->participant_count_; ++i)
+    this->participants_[i]->standby_resumed(resume);
+  ESP_LOGD(TAG, "Standby ended by the wake input");
+}
+
+void StandbyController::set_auto_slow_rates_(bool slow) {
+  if (slow == this->auto_slow_rates_)
+    return;
+  this->auto_slow_rates_ = slow;
+  if (slow) {
+    this->awake_loop_interval_ms_ = App.get_loop_interval();
+    if (this->standby_loop_interval_ms_ != 0)
+      App.set_loop_interval(this->standby_loop_interval_ms_);
+    if (!lt_wifi_set_sleep_interval(this->sleep_interval_, this->listen_interval_))
+      ESP_LOGW(TAG, "WiFi did not take sleep interval %u", this->sleep_interval_);
+  } else {
+    App.set_loop_interval(this->awake_loop_interval_ms_);
+    lt_wifi_set_sleep_interval(1, this->listen_interval_);
+  }
+}
+
+void StandbyController::cancel_prepared_(size_t prepared) {
+  while (prepared > 0) {
+    --prepared;
+    this->participants_[prepared]->standby_cancelled();
+  }
+}
+
+uint32_t StandbyController::timer_left_ms() const {
+  if (!this->timer_running_)
+    return this->wake_after_ms_;
+  const int32_t left = static_cast<int32_t>(this->timer_deadline_ms_ - millis());
+  return left <= static_cast<int32_t>(MIN_TIMER_MS) ? MIN_TIMER_MS : static_cast<uint32_t>(left);
+}
+
+// Runs with the wake sources armed, right before the chip sleeps. The lock-free policy fence rejects any activity
+// or vote change during the final admission; the sleep locks still guard the producers on other tasks.
+bool StandbyController::commit_(void *arg) {
+  auto &p = standby_policy();
+  p.set_wake_source_ready(true);
+  p.set_scheduler_idle(true);
+  const uint32_t epoch = p.generation();
+  if (!p.begin_commit(epoch) || !p.commit_valid(epoch))
+    return false;
+  // Nothing can refuse standby from here on, except the SDK itself
+  auto *self = static_cast<StandbyController *>(arg);
+  self->committed_ = true;
+  for (size_t i = 0; i < self->participant_count_; ++i)
+    self->participants_[i]->standby_committing();
+#ifdef USE_LOGGER
+  // A participant may have logged above; give that line time to leave the UART
+  (void) drain_log_uart();
+#endif
+  for (size_t i = 0; i < self->participant_count_; ++i)
+    self->participants_[i]->standby_last_step();
+  return true;
+}
+
+void StandbyController::attempt_standby_() {
+  this->busy_ = true;
+  auto &p = standby_policy();
+  p.set_scheduler_idle(false);
+  p.set_wake_source_ready(false);
+
+  const uint32_t before_clients = p.generation();
+  size_t prepared = 0;
+  bool ready = true;
+  for (size_t i = 0; i < this->participant_count_ && ready; ++i) {
+    // A protocol participant may queue its own last message, then return false until it has been sent
+    ++prepared;
+    ready = this->participants_[i]->prepare_for_standby();
+  }
+  // A client that sent UART bytes or changed a vote while preparing gets another full quiet interval
+  ready = ready && before_clients == p.generation() && p.standby_requested();
+#ifdef USE_LOGGER
+  // Before the wake sources are armed, so a log UART that is still sending postpones the attempt instead of
+  // counting as a failed one. A cancelled attempt can keep the chip awake until the MCU speaks again, so this waits
+  // several times what a full FIFO needs.
+  ready = ready && drain_log_uart(4 * LOG_UART_QUEUED_BYTES_MAX);
+#endif
+  if (!ready) {
+    this->cancel_prepared_(prepared);
+    this->state_.postpone();
+    this->busy_ = false;
+    return;
+  }
+
+  // The wake timer always runs, also with a wake pin. Its period runs on millis(), which keeps counting while the
+  // chip sleeps, so frequent network wakes do not restart it. Only a timer wake does.
+  if (!this->timer_running_) {
+    this->timer_deadline_ms_ = millis() + this->wake_after_ms_;
+    this->timer_running_ = true;
+  }
+  lt_sleep_config_t config{};
+  config.timer_ms = this->timer_left_ms();
+  config.pin = this->has_wake_pin() ? this->wake_pin_ : -1;
+  config.pin_high = !this->wake_falling_;
+  config.commit = &StandbyController::commit_;
+  config.arg = this;
+  this->committed_ = false;
+  uint32_t reason = 0;
+  lt_sleep_status_t status;
+  {
+    // Time spent asleep is not a main loop stall
+    UnavoidableBlockingScope sleeping;
+    status = lt_light_sleep_enter(&config, &reason);
+  }
+  p.end_commit();
+  p.set_scheduler_idle(false);
+  p.set_wake_source_ready(false);
+  p.request_standby(false);
+  // The loop's timestamp is from before the sleep
+  const uint32_t now = millis();
+
+  if (status == LT_SLEEP_OK || (status == LT_SLEEP_REFUSED && this->committed_)) {
+    this->resumed_(now, status != LT_SLEEP_OK, reason);
+    this->busy_ = false;
+    return;
+  }
+  this->cancel_prepared_(prepared);
+  switch (status) {
+    case LT_SLEEP_PIN_BUSY:
+      // The MCU raised its wake line at the last moment, or the pin is used otherwise
+      ESP_LOGD(TAG, "Wake pin busy or already active; standby postponed");
+      this->state_.not_entered(now);
+      break;
+    case LT_SLEEP_REFUSED:
+      // Activity at the last moment
+      this->state_.not_entered(now);
+      break;
+    default:
+      ESP_LOGE(TAG, "Standby failed (%d)", static_cast<int>(status));
+      this->state_.finished(now, false);
+      this->report_failure_();
+      break;
+  }
+  this->busy_ = false;
+}
+
+void StandbyController::report_failure_() {
+  ESP_LOGW(TAG, "Standby attempt failed (%u in a row); next attempt after %" PRIu32 " s awake",
+           static_cast<unsigned>(this->state_.failures()), this->state_.awake_hold_ms() / 1000);
+  this->status_set_warning();
+}
+
+void StandbyController::resumed_(uint32_t now, bool refused, uint32_t reason) {
+  auto &p = standby_policy();
+  const bool expected = StandbyState::expected_wake(refused, reason, this->has_wake_pin(), this->stay_connected_);
+  if (refused && !expected) {
+    // The SDK did not let the chip sleep, e.g. a sleep lock was still held
+    if (this->state_.pm_refused(now))
+      this->report_failure_();
+  } else {
+    this->state_.finished(now, expected);
+    if (expected) {
+      this->status_clear_warning();
+    } else {
+      this->report_failure_();
+    }
+  }
+  // Every participant judges the wake itself; the MCU driver decides what to tell the MCU
+  if ((this->absent_services_ & StandbyPolicy::UART_BUSY) == 0)
+    p.set_uart_idle(false);
+  if (this->external_sync_required_)
+    p.set_mcu_synchronized(false);
+  if ((this->absent_services_ & StandbyPolicy::NETWORK_BUSY) == 0)
+    p.set_network_idle(false);
+  if ((this->absent_services_ & StandbyPolicy::API_BUSY) == 0)
+    p.set_api_idle(false);
+  if ((this->absent_services_ & StandbyPolicy::OTA_BUSY) == 0)
+    p.set_ota_idle(false);
+  if ((this->absent_services_ & StandbyPolicy::MDNS_BUSY) == 0)
+    p.set_mdns_idle(false);
+  if ((this->absent_services_ & StandbyPolicy::HTTP_BUSY) == 0)
+    p.set_http_idle(false);
+  if ((this->absent_services_ & StandbyPolicy::MQTT_BUSY) == 0)
+    p.set_mqtt_idle(false);
+
+  StandbyResume resume{};
+  resume.reason = reason;
+  resume.refused = refused;
+  resume.expected_source = expected;
+  resume.wake_timer = (reason & StandbyState::WAKE_TIMER) != 0;
+  resume.wake_gpio = (reason & StandbyState::WAKE_PIN) != 0;
+  resume.wake_wlan = (reason & StandbyState::WAKE_WIFI) != 0;
+  if (resume.wake_wlan && !resume.wake_timer) {
+    for (size_t i = 0; i < this->participant_count_; ++i) {
+      if (this->participants_[i]->planned_wake()) {
+        resume.wake_timer = true;
+        ESP_LOGD(TAG, "Planned wake by the network");
+        break;
+      }
+    }
+  }
+  if (resume.wake_timer)
+    this->timer_running_ = false;
+  for (size_t i = 0; i < this->participant_count_; ++i)
+    this->participants_[i]->standby_resumed(resume);
+  // With the link kept up every received packet ends a standby; keep those wakes out of the INFO log
+  if (expected && this->stay_connected_) {
+    ESP_LOGV(TAG, "Standby ended: refused=%d reason=0x%08" PRIx32, refused, reason);
+  } else {
+    ESP_LOGI(TAG, "Standby ended: refused=%d reason=0x%08" PRIx32 " expected=%d", refused, reason, expected);
+  }
+}
+
+}  // namespace esphome::libretiny_power_management
+
+#endif  // USE_LIBRETINY_POWER_MANAGEMENT
