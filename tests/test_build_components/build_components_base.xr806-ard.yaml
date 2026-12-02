@@ -7,7 +7,7 @@ xr806:
   # Until a LibreTiny release has XR806
   framework:
     version: 1.14.0
-    source: https://github.com/bavci1988/bk7236-libretiny.git#pr/xr806-family
+    source: https://github.com/bavci1988/libretiny.git#pr/xr806-family
 
 logger:
   level: VERY_VERBOSE
