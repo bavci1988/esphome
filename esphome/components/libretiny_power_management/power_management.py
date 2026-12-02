@@ -210,11 +210,14 @@ def _final_validate(config: ConfigType) -> ConfigType:
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
-async def _participant(header: str, var_id: ID, *args: object) -> cg.MockObj:
+async def _participant(
+    header: str, var_id: ID, *args: object, registers: bool = True
+) -> cg.MockObj:
     cg.add_global(cg.RawStatement(f'#include "esphome/components/{DOMAIN}/{header}"'))
     var = cg.new_Pvariable(var_id, *args)
     await cg.register_component(var, {})
-    request_participant_slot()
+    if registers:
+        request_participant_slot()
     return var
 
 
@@ -293,5 +296,8 @@ async def to_code(config: ConfigType) -> None:
         uart_var = await cg.get_variable(tuya_low_power[CONF_UART_ID])
         await _participant("tuya_host.h", tuya_low_power[CONF_ID], tuya_var, uart_var)
         await _participant(
-            "standby_uart.h", tuya_low_power[CONF_UART_STANDBY_ID], uart_var
+            "standby_uart.h",
+            tuya_low_power[CONF_UART_STANDBY_ID],
+            uart_var,
+            registers=False,
         )
