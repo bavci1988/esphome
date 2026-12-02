@@ -84,6 +84,9 @@ void StandbyController::request_standby(bool requested) {
   if (requested && !policy.standby_requested())
     this->request_since_ms_ = millis();
   policy.request_standby(requested);
+  // A driver that ends the standby times its next steps by the main loop, which must run at the normal rate again
+  if (!requested && this->auto_sleeping_)
+    this->leave_auto_standby_(false);
 }
 
 void StandbyController::setup() {
@@ -199,7 +202,7 @@ void StandbyController::loop() {
   if (this->enter_mode_) {
     this->loop_enter_mode_(now);
   } else {
-    this->loop_auto_mode_();
+    this->loop_auto_mode_(now);
   }
 }
 
@@ -220,27 +223,79 @@ void StandbyController::loop_enter_mode_(uint32_t now) {
     this->attempt_standby_();
 }
 
-void StandbyController::loop_auto_mode_() {
+void StandbyController::loop_auto_mode_(uint32_t now) {
   auto &p = standby_policy();
   const bool requested = p.standby_requested();
   for (size_t i = 0; i < this->participant_count_; ++i)
-    this->participants_[i]->standby_preflight(requested);
-  // The chip wakes for every packet and every timer by itself, so busy services only need the normal rates.
-  // Only an update must not be interrupted by a sleep.
+    this->participants_[i]->standby_preflight(requested || this->preflight_requested_);
   const uint32_t blockers = p.blockers();
-  const bool allow = requested && (blockers & StandbyPolicy::OTA_BUSY) == 0;
-  if (allow != this->auto_allowed_) {
-    lt_light_sleep_allow(allow);
-    this->auto_allowed_ = allow;
+  if (this->auto_sleeping_) {
+    if (this->wake_pending_) {
+      this->leave_auto_standby_(true);
+    } else if ((blockers & StandbyPolicy::OTA_BUSY) != 0) {
+      // An update must not be interrupted by a sleep
+      this->leave_auto_standby_(false);
+      p.request_standby(false);
+    } else {
+      // The chip wakes for every packet and timer by itself, so a busy owner only needs the normal rates
+      this->set_auto_slow_rates_((blockers & ~OWNED_BY_COORDINATOR) == 0);
+    }
+    return;
   }
-  this->set_auto_standby_(allow && (blockers & ~OWNED_BY_COORDINATOR) == 0);
+  this->wake_pending_ = false;
+  const bool all_owners_idle = (blockers & ~OWNED_BY_COORDINATOR) == 0;
+  if (this->state_.due(now, p.generation(), requested, all_owners_idle))
+    this->attempt_auto_standby_();
 }
 
-void StandbyController::set_auto_standby_(bool standby) {
-  if (standby == this->auto_standby_)
+void StandbyController::attempt_auto_standby_() {
+  size_t prepared = 0;
+  bool ready = true;
+  for (size_t i = 0; i < this->participant_count_ && ready; ++i) {
+    ++prepared;
+    ready = this->participants_[i]->prepare_for_standby();
+  }
+  if (!ready || !standby_policy().standby_requested()) {
+    this->cancel_prepared_(prepared);
+    this->state_.postpone();
     return;
-  this->auto_standby_ = standby;
-  if (standby) {
+  }
+  for (size_t i = 0; i < this->participant_count_; ++i)
+    this->participants_[i]->standby_committing();
+  this->wake_pending_ = false;
+  lt_light_sleep_allow(true);
+  this->auto_sleeping_ = true;
+  this->set_auto_slow_rates_(true);
+  ESP_LOGD(TAG, "Standby: the chip may sleep, Wi-Fi stays connected");
+}
+
+void StandbyController::leave_auto_standby_(bool woken) {
+  lt_light_sleep_allow(false);
+  this->auto_sleeping_ = false;
+  this->wake_pending_ = false;
+  this->set_auto_slow_rates_(false);
+  const uint32_t now = millis();
+  this->state_.finished(now, true);
+  standby_policy().request_standby(false);
+  if (!woken) {
+    // The request ended or an update started: the driver that ended it knows what to tell its peer
+    ESP_LOGD(TAG, "Standby ended without a wake");
+    return;
+  }
+  StandbyResume resume{};
+  resume.reason = StandbyState::WAKE_PIN;
+  resume.expected_source = true;
+  resume.wake_gpio = true;
+  for (size_t i = 0; i < this->participant_count_; ++i)
+    this->participants_[i]->standby_resumed(resume);
+  ESP_LOGD(TAG, "Standby ended by the wake input");
+}
+
+void StandbyController::set_auto_slow_rates_(bool slow) {
+  if (slow == this->auto_slow_rates_)
+    return;
+  this->auto_slow_rates_ = slow;
+  if (slow) {
     this->awake_loop_interval_ms_ = App.get_loop_interval();
     if (this->standby_loop_interval_ms_ != 0)
       App.set_loop_interval(this->standby_loop_interval_ms_);
@@ -250,7 +305,6 @@ void StandbyController::set_auto_standby_(bool standby) {
     App.set_loop_interval(this->awake_loop_interval_ms_);
     lt_wifi_set_sleep_interval(1, this->listen_interval_);
   }
-  ESP_LOGV(TAG, "Standby rates %s", standby ? LOG_STR_LITERAL("on") : LOG_STR_LITERAL("off"));
 }
 
 void StandbyController::cancel_prepared_(size_t prepared) {

@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "esphome/components/power_management/power_management.h"
+#include "esphome/core/application.h"
 #include "esphome/core/component.h"
 #include "standby_policy.h"
 #include "standby_state.h"
@@ -50,8 +51,9 @@ class StandbyParticipant {
 /// Decides when the chip may sleep and makes it sleep, with the light sleep mode of the family:
 /// - on request (LT_SLEEP_CAP_ENTER, e.g. XR806): once every owner has voted idle, it prepares the participants and
 ///   calls lt_light_sleep_enter() until the timer, the wake pin or received WiFi data wakes the chip;
-/// - by itself while idle (LT_SLEEP_CAP_AUTO, e.g. BK7236): while standby is requested and no OTA runs, light sleep
-///   is allowed; while every owner is idle, the main loop and the WiFi receiver run at the slow standby rates.
+/// - by itself while idle (LT_SLEEP_CAP_AUTO, e.g. BK7236): once every owner has voted idle, it prepares the
+///   participants and allows light sleep until a wake (wake_from_isr()), the end of the request or an update. While
+///   it is allowed, busy owners only bring back the normal rates of the main loop and the WiFi receiver.
 class StandbyController final : public power_management::PowerManagementComponent {
  public:
   void set_wake_after_ms(uint32_t value) { this->wake_after_ms_ = value; }
@@ -94,6 +96,12 @@ class StandbyController final : public power_management::PowerManagementComponen
   bool preflight_requested() const { return this->preflight_requested_; }
   bool register_participant(StandbyParticipant *participant);
   void request_standby(bool requested);
+  /// A participant's wake input fired (chips that sleep by themselves): ends the standby on the next loop pass.
+  /// Safe in an ISR.
+  void wake_from_isr() {
+    this->wake_pending_ = true;
+    App.wake_loop_any_context();
+  }
 
   void setup() override;
   void loop() override;
@@ -105,13 +113,15 @@ class StandbyController final : public power_management::PowerManagementComponen
  private:
   static bool commit_(void *arg);
   void loop_enter_mode_(uint32_t now);
-  void loop_auto_mode_();
+  void loop_auto_mode_(uint32_t now);
+  void attempt_auto_standby_();
+  void leave_auto_standby_(bool woken);
   void attempt_standby_();
   void cancel_prepared_(size_t prepared);
   bool is_any_transport_unowned_() const;
   void resumed_(uint32_t now, bool refused, uint32_t reason);
   void report_failure_();
-  void set_auto_standby_(bool standby);
+  void set_auto_slow_rates_(bool slow);
 
   static constexpr uint8_t NO_WAKE_PIN = 0xFF;
   // MCU UART + WLAN + API + OTA + mDNS + HTTP + MQTT, plus one board owner
@@ -146,8 +156,10 @@ class StandbyController final : public power_management::PowerManagementComponen
   bool committed_{false};
   bool timer_running_{false};
   bool preflight_requested_{false};
-  bool auto_allowed_{false};
-  bool auto_standby_{false};
+  /// Light sleep is allowed (chips that sleep by themselves)
+  bool auto_sleeping_{false};
+  bool auto_slow_rates_{false};
+  volatile bool wake_pending_{false};
 };
 
 /// nullptr when no controller is configured. This API stays generic; an MCU protocol (Tuya and others) belongs

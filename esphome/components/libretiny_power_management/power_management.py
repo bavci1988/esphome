@@ -26,7 +26,6 @@ CONF_WAKE_AFTER = "wake_after"
 CONF_QUIET_TIME = "quiet_time"
 CONF_MIN_AWAKE_TIME = "min_awake_time"
 CONF_WAKEUP_EDGE = "wakeup_edge"
-CONF_REQUIRE_EXTERNAL_SYNC = "require_external_sync"
 CONF_NETWORK = "network"
 CONF_SLEEP_INTERVAL = "sleep_interval"
 CONF_LISTEN_INTERVAL = "listen_interval"
@@ -92,7 +91,6 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional(CONF_WAKEUP_PIN): pins.internal_gpio_input_pin_number,
             cv.Optional(CONF_WAKEUP_EDGE): cv.one_of("falling", "rising", lower=True),
-            cv.Optional(CONF_REQUIRE_EXTERNAL_SYNC, default=False): cv.boolean,
             cv.Optional(CONF_NETWORK, default=NETWORK_STAY_CONNECTED): cv.one_of(
                 NETWORK_STAY_CONNECTED, NETWORK_SUSPEND, lower=True
             ),
@@ -237,9 +235,8 @@ async def to_code(config: ConfigType) -> None:
                 cg.RawExpression(" | ".join(f"{StandbyPolicy}::{b}" for b in absent))
             )
         )
-    cg.add(var.set_external_sync_required(config[CONF_REQUIRE_EXTERNAL_SYNC]))
     # Without an MCU driver nothing else asks for standby
-    cg.add(var.set_self_request(not config[CONF_REQUIRE_EXTERNAL_SYNC]))
+    cg.add(var.set_self_request(True))
     stay_connected = config[CONF_NETWORK] == NETWORK_STAY_CONNECTED
     cg.add(var.set_stay_connected(stay_connected))
     cg.add(
