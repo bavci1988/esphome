@@ -2,22 +2,22 @@
 
 #include "esphome/core/defines.h"
 
-#if defined(USE_XR806_UART_STANDBY) && defined(USE_XR806_STANDBY_CONTROLLER)
+#if defined(USE_LIBRETINY_POWER_MANAGEMENT_UART) && defined(USE_LIBRETINY_POWER_MANAGEMENT)
 
 #include "esphome/components/uart/uart_component_libretiny.h"
 #include "esphome/core/component.h"
 #include "uart_idle_guard.h"
 
-namespace esphome::xr806 {
+namespace esphome::libretiny_power_management {
 
 /// Standby owner of the UART bus (UART_BUSY).
 ///
 /// Holds a PM wakelock while the UART sends or receives, and votes idle once the hardware has
 /// been idle (nothing in the TX FIFO or shift register, nothing received, no line activity) for
 /// the guard time.
-class XR806UARTStandby final : public Component {
+class StandbyUART final : public Component {
  public:
-  explicit XR806UARTStandby(uart::LibreTinyUARTComponent *uart) : uart_(uart) {}
+  explicit StandbyUART(uart::LibreTinyUARTComponent *uart) : uart_(uart) {}
 
   void setup() override;
   void loop() override;
@@ -34,6 +34,6 @@ class XR806UARTStandby final : public Component {
   bool lock_held_{false};
 };
 
-}  // namespace esphome::xr806
+}  // namespace esphome::libretiny_power_management
 
-#endif  // USE_XR806_UART_STANDBY && USE_XR806_STANDBY_CONTROLLER
+#endif  // USE_LIBRETINY_POWER_MANAGEMENT_UART && USE_LIBRETINY_POWER_MANAGEMENT

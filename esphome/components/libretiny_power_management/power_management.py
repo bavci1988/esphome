@@ -11,11 +11,13 @@ from esphome.components import (
     ota,
     power_management,
     safe_mode,
+    tuya,
+    uart,
     wifi,
 )
 from esphome.components.libretiny.const import FAMILY_XR806
 import esphome.config_validation as cv
-from esphome.const import CONF_ID, CONF_WAKEUP_PIN
+from esphome.const import CONF_ID, CONF_UART_ID, CONF_WAKEUP_PIN
 from esphome.core import CORE, ID
 from esphome.types import ConfigType
 
@@ -45,6 +47,9 @@ CONF_PING_INTERVAL = "ping_interval"
 CONF_HOST_SLEEP = "host_sleep"
 CONF_LOAD_AT_BOOT = "load_at_boot"
 CONF_FIRMWARE_ID = "firmware_id"
+CONF_TUYA_LOW_POWER = "tuya_low_power"
+CONF_TUYA_ID = "tuya_id"
+CONF_UART_STANDBY_ID = "uart_standby_id"
 
 NETWORK_STAY_CONNECTED = "stay_connected"
 NETWORK_SUSPEND = "suspend"
@@ -72,6 +77,18 @@ StandbyMDNS = ns.class_("StandbyMDNS", cg.Component)
 StandbyOTAGuard = ns.class_("StandbyOTAGuard", cg.Component)
 XR806WiFiKeepalive = ns.class_("XR806WiFiKeepalive", cg.Component)
 XR806WlanFirmwareSwap = ns.class_("XR806WlanFirmwareSwap", cg.Component)
+StandbyUART = ns.class_("StandbyUART", cg.Component)
+TuyaHost = ns.class_("TuyaHost", cg.Component)
+
+# The MCU decides when the module may sleep; the host owns the MCU UART
+TUYA_LOW_POWER_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(): cv.declare_id(TuyaHost),
+        cv.GenerateID(CONF_UART_STANDBY_ID): cv.declare_id(StandbyUART),
+        cv.Required(CONF_TUYA_ID): cv.use_id(tuya.TuyaUART),
+        cv.Required(CONF_UART_ID): cv.use_id(uart.UARTComponent),
+    }
+)
 
 # XR806: the API connection is handed to the changed WLAN firmware's TCP keepalive, which sends a list of
 # pre-encrypted PingResponses while the CPU sleeps; after the wake the host takes the connection back where the
@@ -135,6 +152,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_SLEEP_INTERVAL, default=1): cv.int_range(min=1, max=30),
             cv.Optional(CONF_LISTEN_INTERVAL, default=0): cv.int_range(min=0, max=30),
             cv.Optional(CONF_HA_WIFI_FW_KEEPALIVE): HA_WIFI_FW_KEEPALIVE_SCHEMA,
+            cv.Optional(CONF_TUYA_LOW_POWER): TUYA_LOW_POWER_SCHEMA,
             cv.Optional(CONF_LOOP_INTERVAL): _time_range(
                 cv.TimePeriod(milliseconds=16), cv.TimePeriod(seconds=10)
             ),
@@ -206,9 +224,10 @@ def _final_validate(config: ConfigType) -> ConfigType:
         )
     _final_validate_ha_wifi_fw_keepalive(config, family)
     full_config = fv.full_config.get()
-    if "uart" in full_config:
+    if "uart" in full_config and CONF_TUYA_LOW_POWER not in config:
         raise cv.Invalid(
-            f"{DOMAIN} does not support a uart bus yet: its transfers would be cut off by the sleep"
+            f"{DOMAIN} with a uart bus needs {CONF_TUYA_LOW_POWER}: the MCU must agree before a sleep "
+            "cuts off its transfers"
         )
     suspend = config[CONF_NETWORK] == NETWORK_SUSPEND
     # Only a station in power save mode stays associated while the chip sleeps
@@ -307,8 +326,11 @@ async def to_code(config: ConfigType) -> None:
                 cg.RawExpression(" | ".join(f"{StandbyPolicy}::{b}" for b in absent))
             )
         )
-    # Without an MCU driver nothing else asks for standby
-    cg.add(var.set_self_request(True))
+    tuya_low_power = config.get(CONF_TUYA_LOW_POWER)
+    # With an MCU driver the MCU decides; without one nothing else asks for standby
+    cg.add(var.set_external_sync_required(tuya_low_power is not None))
+    cg.add(var.set_self_request(tuya_low_power is None))
+    cg.add(var.set_require_uart_participant(tuya_low_power is not None))
     stay_connected = config[CONF_NETWORK] == NETWORK_STAY_CONNECTED
     cg.add(var.set_stay_connected(stay_connected))
     cg.add(
@@ -350,3 +372,12 @@ async def to_code(config: ConfigType) -> None:
     if "ota" in CORE.config:
         ota.request_ota_state_listeners()
         await _participant("standby_ota.h", config[CONF_OTA_ID])
+    if tuya_low_power is not None:
+        cg.add_define("USE_LIBRETINY_POWER_MANAGEMENT_TUYA")
+        cg.add_define("USE_LIBRETINY_POWER_MANAGEMENT_UART")
+        tuya_var = await cg.get_variable(tuya_low_power[CONF_TUYA_ID])
+        uart_var = await cg.get_variable(tuya_low_power[CONF_UART_ID])
+        await _participant("tuya_host.h", tuya_low_power[CONF_ID], tuya_var, uart_var)
+        await _participant(
+            "standby_uart.h", tuya_low_power[CONF_UART_STANDBY_ID], uart_var
+        )

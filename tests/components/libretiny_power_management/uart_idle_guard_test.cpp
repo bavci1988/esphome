@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
-#include "esphome/components/xr806/uart_idle_guard.h"
+#include "esphome/components/libretiny_power_management/uart_idle_guard.h"
 
-namespace esphome::xr806::testing {
+namespace esphome::libretiny_power_management::testing {
 
 TEST(UARTIdleGuard, QuietPeriodBeginsOnlyAfterHardwareIdle) {
   UARTIdleGuard guard;
@@ -29,4 +29,4 @@ TEST(UARTIdleGuard, MillisWrapAndZeroTimestamp) {
   EXPECT_TRUE(guard.ready(true, 200, 200));
 }
 
-}  // namespace esphome::xr806::testing
+}  // namespace esphome::libretiny_power_management::testing
