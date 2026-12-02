@@ -1,0 +1,20 @@
+# Sleep that parks the Wi-Fi link, with the web server and MQTT
+wifi:
+  ssid: MySSID
+  password: password1
+
+web_server:
+
+mqtt:
+  broker: 192.168.1.2
+  # No MQTT connection lasts through a sleep with network: suspend
+  reboot_timeout: 0s
+
+ota:
+  - platform: web_server
+
+power_management:
+  - platform: libretiny_power_management
+    wake_after: 1min
+    network: suspend
+    listen_interval: 3

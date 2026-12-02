@@ -169,7 +169,8 @@ def get_platform_components(components: list[str], tests_dir: Path) -> list[str]
             if not domain_dir.is_dir():
                 continue
             domain = domain_dir.name
-            if domain.startswith("__"):
+            # ``components`` holds external components for the YAML build tests, not a platform
+            if domain.startswith("__") or domain == "components":
                 continue
             domain_module = get_component(domain)
             if domain_module is None or not domain_module.is_platform_component:
@@ -408,6 +409,14 @@ def compile_and_get_binary(
 
     for flag in cxx_build_flags or ():
         CORE.add_cxx_build_flag(flag)
+
+    # A target platform (e.g. xr806) is not configured on the host, but tests of its
+    # platform-independent headers need its source files. Its schema is not run, and
+    # the manifest override suppresses its to_code.
+    for component_name in components:
+        component = get_component(component_name)
+        if component is not None and component.is_target_platform:
+            config.setdefault(component_name, {})
 
     # Register platforms from the extra config (benchmark.yaml) so
     # USE_SENSOR, USE_LIGHT, etc. defines are emitted without needing

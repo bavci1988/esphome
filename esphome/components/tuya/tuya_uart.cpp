@@ -61,11 +61,6 @@ void TuyaUART::setup() {
 
 void TuyaUART::loop() {
 #ifdef USE_TUYA_LOW_POWER
-  if (this->init_failed_) {
-    // The MCU UART could not be set to a scanned baud rate. Act on none of its frames.
-    this->discard_available();
-    return;
-  }
   // After an RX overflow or a framing error, drop what is waiting rather than accept a damaged MCU frame
   if (this->check_low_power_uart_rx_errors_())
     this->discard_available();

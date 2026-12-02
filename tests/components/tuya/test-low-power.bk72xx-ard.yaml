@@ -1,0 +1,7 @@
+substitutions:
+  auto_baud: "true"
+  mcu_wake_pin: P6
+
+packages:
+  uart: !include ../../test_build_components/common/uart/bk72xx-ard.yaml
+  low_power: !include low_power.yaml

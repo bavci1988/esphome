@@ -562,8 +562,9 @@
 #define USE_WIFI_WPA2_EAP
 // Kept in the Arduino block so clang-tidy sees both scan storage paths
 #define USE_WIFI_MULTI_SSID
-// Likewise, so clang-tidy sees both the standard and the low_power Tuya protocol
+// Likewise, so clang-tidy sees both the standard and the low_power Tuya protocol, with auto_baud
 #define USE_TUYA_LOW_POWER
+#define USE_TUYA_LOW_POWER_AUTO_BAUD
 #endif
 
 // Platforms with native 64-bit time sources (no rollover tracking needed)
@@ -1079,6 +1080,11 @@
 #define USE_BK72XX_BLE_TRACKER
 #endif
 #define USE_LIBRETINY_RTC_PREFERENCES
+#define USE_LIBRETINY_POWER_MANAGEMENT
+#define LIBRETINY_POWER_MANAGEMENT_PARTICIPANT_COUNT 8
+#define USE_LIBRETINY_POWER_MANAGEMENT_HTTP
+#define USE_LIBRETINY_POWER_MANAGEMENT_TUYA
+#define USE_LIBRETINY_POWER_MANAGEMENT_UART
 #define USE_UART_LIBRETINY_PIN_ROUTING
 #define LT_GPIO_RECOVER 1
 #define ESPHOME_BLE_DEVICE_BASE_LISTENER_COUNT 1

@@ -1994,6 +1994,8 @@ bool APIConnection::send_device_info_response_() {
 #define ESPHOME_MANUFACTURER "Beken"
 #elif defined(USE_LN882X)
 #define ESPHOME_MANUFACTURER "Lightning"
+#elif defined(USE_XR806)
+#define ESPHOME_MANUFACTURER "XRadio"
 #elif defined(USE_NRF52)
 #define ESPHOME_MANUFACTURER "Nordic Semiconductor"
 #elif defined(USE_RTL87XX)

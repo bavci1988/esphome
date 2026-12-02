@@ -16,6 +16,7 @@ from esphome.const import (
 from esphome.core import CORE, coroutine_with_priority
 from esphome.coroutine import CoroPriority
 from esphome.cpp_generator import MockObj
+import esphome.final_validate as fv
 from esphome.types import ConfigType, TemplateArgsType
 
 OTA_STATE_LISTENER_KEY = "ota_state_listener"
@@ -63,6 +64,16 @@ _STATE_AUTOMATIONS: dict[str, tuple[TemplateArgsType, list[str], MockObj | None]
     CONF_ON_END: ([], [], ota_ns.OTA_COMPLETED),
     CONF_ON_ERROR: ([(cg.uint8, "x")], ["error"], ota_ns.OTA_ERROR),
 }
+
+
+def configured_platforms() -> frozenset[str]:
+    """Return the OTA platforms of the config (esphome, web_server, http_request, ...), for final validation.
+
+    Empty without ota.
+    """
+    return frozenset(
+        item[CONF_PLATFORM] for item in fv.full_config.get().get(CONF_OTA, [])
+    )
 
 
 def _ota_final_validate(config: ConfigType) -> None:
@@ -151,6 +162,7 @@ _filter_backend_source_files = filter_source_files_from_platform(
             PlatformFramework.BK72XX_ARDUINO,
             PlatformFramework.RTL87XX_ARDUINO,
             PlatformFramework.LN882X_ARDUINO,
+            PlatformFramework.XR806_ARDUINO,
         },
         "ota_backend_host.cpp": {PlatformFramework.HOST_NATIVE},
     }
