@@ -1,0 +1,7 @@
+substitutions:
+  auto_baud: "true"
+  mcu_wake_pin: PB4
+
+packages:
+  uart: !include ../../test_build_components/common/uart/xr806-ard.yaml
+  low_power: !include low_power.yaml

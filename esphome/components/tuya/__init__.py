@@ -4,7 +4,13 @@ import esphome.codegen as cg
 from esphome.components import time, uart
 from esphome.config import iter_ids
 import esphome.config_validation as cv
-from esphome.const import CONF_PROTOCOL, CONF_SENSOR_DATAPOINT, CONF_TIME_ID
+from esphome.const import (
+    CONF_ID,
+    CONF_PROTOCOL,
+    CONF_SENSOR_DATAPOINT,
+    CONF_TIME_ID,
+    CONF_UART_ID,
+)
 from esphome.core import CORE, AutoLoad, CoroPriority, coroutine_with_priority
 from esphome.cpp_generator import MockObj
 from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
@@ -100,19 +106,17 @@ def _validate_time_options(config: ConfigType) -> ConfigType:
             f"{CONF_MCU_WAKE_PIN} requires protocol: low_power",
             path=[CONF_MCU_WAKE_PIN],
         )
-    if config[CONF_AUTO_BAUD] and config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
-        raise cv.Invalid(
-            "auto_baud is only supported with protocol: low_power",
-            path=[CONF_AUTO_BAUD],
-        )
-    # Switching the baud rate needs UARTComponent::load_settings()
-    if config[CONF_AUTO_BAUD] and not (
-        CORE.is_esp8266 or CORE.is_esp32 or CORE.is_xr806
-    ):
-        raise cv.Invalid(
-            "auto_baud is only supported on ESP8266, ESP32 and XR806",
-            path=[CONF_AUTO_BAUD],
-        )
+    if config[CONF_AUTO_BAUD]:
+        if config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
+            raise cv.Invalid(
+                f"{CONF_AUTO_BAUD} requires protocol: low_power", path=[CONF_AUTO_BAUD]
+            )
+        # Changing the rate at run time needs the UART's load_settings() or apply_settings_live()
+        if not (CORE.is_esp8266 or CORE.is_esp32 or CORE.is_libretiny):
+            raise cv.Invalid(
+                f"{CONF_AUTO_BAUD} is only supported on ESP8266, ESP32 and LibreTiny",
+                path=[CONF_AUTO_BAUD],
+            )
     return config
 
 
@@ -185,8 +189,10 @@ async def to_code(config: ConfigType | AutoLoad) -> None:
     if config[CONF_PROTOCOL] == PROTOCOL_LOW_POWER:
         # Standard Tuya builds must not carry the low-power driver code or state.
         cg.add_define("USE_TUYA_LOW_POWER")
-        cg.add(var.set_auto_baud(config[CONF_AUTO_BAUD]))
         await cg.add_pin(var.set_mcu_wake_pin, config.get(CONF_MCU_WAKE_PIN))
+        if config[CONF_AUTO_BAUD]:
+            cg.add_define("USE_TUYA_LOW_POWER_AUTO_BAUD")
+            cg.add(var.enable_auto_baud())
     if (time_id := config.get(CONF_TIME_ID)) is not None:
         await cg.add_variable(var.set_time_id, time_id)
         if config[CONF_FORCE_TIME_SYNC]:
@@ -218,7 +224,31 @@ def _validate_refresh_actions(config: ConfigType) -> None:
                 raise cv.Invalid("tuya.refresh requires protocol: low_power")
 
 
-FINAL_VALIDATE_SCHEMA = _validate_refresh_actions
+def _validate_auto_baud_uart(config: ConfigType | AutoLoad) -> None:
+    """On ESP32 and LibreTiny the rate is changed by the uart component's own UART class."""
+    if isinstance(config, AutoLoad) or not config[CONF_AUTO_BAUD]:
+        return
+    if CORE.is_esp32:
+        uart_class = uart.IDFUARTComponent
+    elif CORE.is_libretiny:
+        uart_class = uart.LibreTinyUARTComponent
+    else:
+        return
+    bus = fv.get_declaring_config(config[CONF_UART_ID])
+    if not bus[CONF_ID].type.inherits_from(uart_class):
+        raise cv.Invalid(
+            f"{CONF_AUTO_BAUD} needs a UART of the uart component on this platform",
+            path=[CONF_AUTO_BAUD],
+        )
+
+
+def _final_validate(config: ConfigType | AutoLoad) -> ConfigType | AutoLoad:
+    _validate_refresh_actions(config)
+    _validate_auto_baud_uart(config)
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
 
 
 @automation.register_action(

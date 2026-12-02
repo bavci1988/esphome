@@ -16,13 +16,15 @@
 #include "esphome/core/automation.h"
 #include "tuya_low_power.h"
 #include "tuya_low_power_product.h"
-#include "tuya_low_power_autobaud.h"
 #include "tuya_low_power_sleep_window.h"
 #include "tuya_low_power_product_retry.h"
 #include "tuya_low_power_standby_state.h"
 #include "tuya_low_power_wire_transactions.h"
 #include "tuya_low_power_uart_errors.h"
 #include "tuya_low_power_host.h"
+#ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
+#include "tuya_low_power_autobaud.h"
+#endif
 #endif  // USE_TUYA_LOW_POWER
 
 #ifdef USE_TIME
@@ -89,8 +91,10 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void dump_config() override;
   void set_status_pin(InternalGPIOPin *status_pin) { this->status_pin_ = status_pin; }
 #ifdef USE_TUYA_LOW_POWER
-  void set_auto_baud(bool auto_baud) { this->auto_baud_ = auto_baud; }
   void set_mcu_wake_pin(GPIOPin *pin) { this->mcu_wake_pin_ = pin; }
+#ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
+  void enable_auto_baud() { this->lp_autobaud_.enable(); }
+#endif
   /// Connects the platform's power management; call before setup(). The calls below follow the contract in
   /// tuya_low_power_host.h and run on the main loop thread.
   void set_low_power_host(TuyaLowPowerHost *host) { this->lp_host_ = host; }
@@ -160,7 +164,6 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   }
   void send_low_power_time_(uint8_t command);
   void send_low_power_network_();
-  void poll_low_power_autobaud_();
   void send_low_power_product_query_(bool direct_probe);
   void send_product_query_now_(bool direct_probe);
   void poll_low_power_product_probe_();
@@ -171,6 +174,26 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void process_low_power_queue_();
   void poll_low_power_product_recovery_();
   void invalidate_low_power_mode_epoch_();
+  // auto_baud, in tuya_low_power_autobaud.cpp; without it the rate is fixed and these do nothing.
+  // start: true when the scan sends the product query. poll: false until the rate is found, so nothing else is
+  // sent. probe_sent: a CMD01 went out. frame: false for a frame the scan took, which is not handled further.
+  // searching: the scan runs, so the rate is not known yet.
+#ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
+  bool start_low_power_autobaud_();
+  bool poll_low_power_autobaud_();
+  bool set_low_power_baud_rate_(uint32_t baud);
+  void low_power_autobaud_probe_sent_();
+  bool low_power_autobaud_frame_(uint8_t command, const uint8_t *buffer, size_t len);
+  void dump_low_power_autobaud_();
+  bool low_power_autobaud_searching_() const { return this->lp_autobaud_.searching(); }
+#else
+  bool start_low_power_autobaud_() { return false; }
+  bool poll_low_power_autobaud_() { return true; }
+  void low_power_autobaud_probe_sent_() {}
+  bool low_power_autobaud_frame_(uint8_t /*command*/, const uint8_t * /*buffer*/, size_t /*len*/) { return true; }
+  void dump_low_power_autobaud_() {}
+  bool low_power_autobaud_searching_() const { return false; }
+#endif
   // The sleep handshake, in tuya_low_power_sleep.cpp
   void setup_low_power_sleep_();
   void poll_low_power_sleep_();
@@ -224,10 +247,11 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool gmt_time_sync_callback_registered_{false};
 #endif
 #ifdef USE_TUYA_LOW_POWER
-  bool auto_baud_{false};
   GPIOPin *mcu_wake_pin_{nullptr};
   TuyaLowPowerHost *lp_host_{nullptr};
+#ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
   TuyaLowPowerAutoBaud lp_autobaud_{};
+#endif
   TuyaLowPowerUartErrors lp_uart_rx_errors_{};
   TuyaLowPowerSession lp_session_{};
   TuyaLowPowerProductInfo lp_product_{};

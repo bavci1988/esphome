@@ -67,13 +67,9 @@ void TuyaUART::setup_low_power_() {
     this->mcu_wake_pin_->setup();
     this->mcu_wake_pin_->digital_write(false);  // Inactive logical level.
   }
-  // The original WXU probes CMD01 at each candidate baud, without a heartbeat.
-  // With a fixed rate the existing queued CMD01 request is sufficient.
-  if (this->auto_baud_) {
-    this->lp_autobaud_.start(this->parent_->get_baud_rate());
-  } else {
+  // With auto_baud the scan sends CMD01 at each candidate rate, as the original WXU does
+  if (!this->start_low_power_autobaud_())
     this->send_low_power_product_query_(false);
-  }
   this->set_interval(LP_NETWORK_STATUS_INTERVAL_ID, 1000, [this] { this->send_low_power_network_(); });
 }
 
@@ -83,7 +79,7 @@ uint32_t TuyaUART::low_power_uart_rx_error_count_() const {
 
 bool TuyaUART::check_low_power_uart_rx_errors_() {
   const uint32_t count = this->low_power_uart_rx_error_count_();
-  if (!this->lp_uart_rx_errors_.observe(count, this->auto_baud_ && this->lp_autobaud_.searching()))
+  if (!this->lp_uart_rx_errors_.observe(count, this->low_power_autobaud_searching_()))
     return false;
 
   // An already-validated MCU report or ACK could have disappeared from RX.
@@ -127,12 +123,8 @@ void TuyaUART::loop_low_power_() {
     this->lp_product_retry_.begin(App.get_loop_component_start_time());
     return;  // No further CMD09 or autobaud probes on a failed transport.
   }
-  if (this->auto_baud_) {
-    if (this->lp_autobaud_.searching())
-      this->poll_low_power_autobaud_();
-    if (!this->lp_autobaud_.locked())
-      return;  // Never send queued MCU writes/status before CMD01 lock.
-  }
+  if (!this->poll_low_power_autobaud_())
+    return;  // Nothing but the scan's probes goes out until the rate is found
   this->poll_low_power_product_recovery_();
   if (this->lp_session_.expire(App.get_loop_component_start_time())) {
     ESP_LOGW(LP_TAG, "Low-power status/write report timeout; requesting state resynchronization");
@@ -160,8 +152,8 @@ void TuyaUART::loop_low_power_() {
 void TuyaUART::finish_low_power_sync_() {
   // A fresh full status ends a standby recovery; every fault that starts one also clears the synchronization
   this->lp_standby_.recovered();
-  // The baud-rate warning and the unanswered product query keep their warning until their own cause is gone
-  if (!this->init_failed_ && !this->lp_product_retry_.active())
+  // An unanswered product query keeps its warning until the MCU answers it
+  if (!this->lp_product_retry_.active())
     this->status_clear_warning();
   // The MCU takes commands once its full status is in.
   this->notify_mcu_ready_();
@@ -195,10 +187,7 @@ void TuyaUART::poll_low_power_v3_status_() {
 
 void TuyaUART::dump_low_power_config_() {
   ESP_LOGCONFIG(LP_TAG, "  Protocol: low_power");
-  ESP_LOGCONFIG(LP_TAG, "  Auto baud: %s", YESNO(this->auto_baud_));
-  if (this->auto_baud_ && this->lp_autobaud_.locked()) {
-    ESP_LOGCONFIG(LP_TAG, "  Detected baud: %u", static_cast<unsigned>(this->lp_autobaud_.baud()));
-  }
+  this->dump_low_power_autobaud_();
   // The standard "Product" line stays empty: low_power keeps CMD01 in a fixed buffer.
   ESP_LOGCONFIG(LP_TAG, "  MCU product: '%s'", this->lp_product_text_.data());
 }
@@ -206,26 +195,8 @@ void TuyaUART::dump_low_power_config_() {
 void TuyaUART::handle_low_power_frame_(uint8_t command, uint8_t version, const uint8_t *buffer, size_t len) {
   // Only a valid frame shows that the MCU is awake; noise on the line of a sleeping MCU does not
   this->lp_mcu_heard_ms_ = millis();
-  if (this->auto_baud_ && this->lp_autobaud_.searching()) {
-    // handle_frame_ already checked the full checksum. Keep the scanner
-    // independent so bad/wrong frames cannot unlock the boot state machine.
-    // buffer is the payload inside the whole frame: 6 header bytes before it, the checksum after it.
-    if (!this->lp_autobaud_.accept_frame(buffer - TuyaLength::PAYLOAD_AT, len + TuyaLength::PAYLOAD_AT + 1,
-                                         App.get_loop_component_start_time())) {
-      // Show what the MCU sent, so a reply the scan does not recognize can be diagnosed.
-      char hex[3 * 12 + 1];
-      const size_t shown = len < 12 ? len : 12;
-      for (size_t i = 0; i < shown; ++i)
-        snprintf(hex + 3 * i, 4, "%02X ", buffer[i]);
-      hex[3 * shown] = '\0';
-      ESP_LOGD(LP_TAG, "Baud scan ignored CMD 0x%02X v%u len %u: %s| %.*s", command, version,
-               static_cast<unsigned>(len), hex, static_cast<int>(len > 120 ? 120 : len),
-               reinterpret_cast<const char *>(buffer));
-      this->lp_autobaud_.probe_again(App.get_loop_component_start_time());
-      return;
-    }
-    ESP_LOGI(LP_TAG, "Tuya low_power baud locked: %u", static_cast<unsigned>(this->lp_autobaud_.baud()));
-  }
+  if (!this->low_power_autobaud_frame_(command, buffer, len))
+    return;
 
   // CMD01/CMD02/CMD09 are answered by the matching command; a version-3 write (CMD06) or status query (CMD08) by
   // the CMD07 report. CMD05 reports never consume a queued command.
@@ -415,6 +386,7 @@ void TuyaUART::send_low_power_product_query_(bool direct_probe) {
 void TuyaUART::send_product_query_now_(bool direct_probe) {
   if (direct_probe) {
     this->send_low_power_direct_(0x01, {});
+    this->low_power_autobaud_probe_sent_();  // The scan sends only direct probes
   } else {
     this->send_empty_command_(TuyaCommandType::PRODUCT_QUERY);
   }
@@ -426,40 +398,6 @@ void TuyaUART::poll_low_power_product_probe_() {
   const bool direct_probe = this->lp_probe_pending_ == ProductProbe::PRODUCT_PROBE_DIRECT;
   this->lp_probe_pending_ = ProductProbe::PRODUCT_PROBE_NONE;
   this->send_product_query_now_(direct_probe);
-}
-
-void TuyaUART::poll_low_power_autobaud_() {
-  const uint32_t now = App.get_loop_component_start_time();
-  if (!this->lp_autobaud_.probe_due(now)) {
-    return;
-  }
-
-  const uint32_t baud = this->lp_autobaud_.baud();
-  // Bytes received at a wrong candidate rate fail the frame checksum and are dropped.
-  // A repeated probe at the same rate must not restart the UART.
-  if (this->parent_->get_baud_rate() != baud) {
-    this->parent_->set_baud_rate(baud);
-#if defined(USE_ESP8266) || defined(USE_ESP32) || defined(USE_XR806)
-    // Validation allows auto_baud only on these platforms, where load_settings() exists
-    this->parent_->load_settings(false);
-#endif
-    this->reader_.reset();  // Drop a partial frame from the previous rate.
-  }
-  if (!this->parent_->is_connected()) {
-    ESP_LOGE(LP_TAG, "Unable to configure MCU UART for %u baud", static_cast<unsigned>(baud));
-    this->lp_autobaud_.stop();
-    this->init_failed_ = true;
-    this->status_set_warning(LOG_STR("MCU UART baud rate"));
-    return;
-  }
-  this->lp_autobaud_.probe_sent(App.get_loop_component_start_time());
-  this->send_low_power_product_query_(true);
-  if (this->lp_autobaud_.attempts() % 8 == 0) {
-    ESP_LOGW(LP_TAG, "Still scanning MCU UART (9600/115200), %u probes",
-             static_cast<unsigned>(this->lp_autobaud_.attempts()));
-  } else {
-    ESP_LOGD(LP_TAG, "Autobaud CMD01 probe at %u", static_cast<unsigned>(baud));
-  }
 }
 
 void TuyaUART::invalidate_low_power_mode_epoch_() {
@@ -474,9 +412,6 @@ void TuyaUART::invalidate_low_power_mode_epoch_() {
 }
 
 void TuyaUART::poll_low_power_product_recovery_() {
-  if (this->init_failed_) {
-    return;
-  }
   const uint32_t now = App.get_loop_component_start_time();
   // Never inject an autonomous CMD01 during a report burst or a write ACK.
   // After an ambiguous ACK timeout, queued writes must not block the

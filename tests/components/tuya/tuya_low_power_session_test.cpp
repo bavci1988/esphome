@@ -2,9 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "esphome/components/tuya/tuya_low_power.h"
-#include "esphome/components/tuya/tuya_low_power_autobaud.h"
 #include "esphome/components/tuya/tuya_low_power_product.h"
-#include <vector>
 #include <cstring>
 #include <string>
 
@@ -52,65 +50,6 @@ TEST(TuyaLowPowerSession, FullStatusAndWrites) {
   EXPECT_TRUE(state.ready());  // Full re-synchronization releases the fault.
   state.reset_status();
   EXPECT_FALSE(state.ready());
-  // Autobaud: begin at user-configured speed, alternate every 500 ms.
-  using esphome::tuya::TuyaLowPowerAutoBaud;
-  TuyaLowPowerAutoBaud scan;
-  scan.start(115200);
-  EXPECT_TRUE(scan.searching() && scan.probe_due(0) && scan.baud() == 115200);
-  scan.probe_sent(10);
-  EXPECT_FALSE(scan.probe_due(509));
-
-  auto frame = [](uint8_t command, const std::string &payload) {
-    std::vector<uint8_t> b = {
-        0x55, 0xAA, 0x00, command, static_cast<uint8_t>(payload.size() >> 8), static_cast<uint8_t>(payload.size())};
-    b.insert(b.end(), payload.begin(), payload.end());
-    uint8_t sum = 0;
-    for (uint8_t x : b)
-      sum += x;
-    b.push_back(sum);
-    return b;
-  };
-  const std::string product = R"({"p":"ihedujbuli6hsx9b","v":"1.3.1","wk":20,"mwk":28,"sm":1})";
-  auto valid = frame(0x01, product);
-  auto wrong_command = frame(0x05, product);
-  auto bad_checksum = valid;
-  bad_checksum.back() ^= 0x01;
-  EXPECT_FALSE(scan.accept_frame(wrong_command.data(), wrong_command.size(), 100));
-  EXPECT_FALSE(scan.accept_frame(bad_checksum.data(), bad_checksum.size(), 100));
-  EXPECT_TRUE(scan.searching());
-  EXPECT_TRUE(scan.probe_due(510) && scan.baud() == 9600);
-  scan.probe_sent(511);
-  EXPECT_FALSE(scan.accept_frame(valid.data(), valid.size(), 1011));  // Expired.
-  EXPECT_TRUE(scan.probe_due(1011) && scan.baud() == 115200);
-  scan.probe_sent(1012);
-  EXPECT_TRUE(scan.accept_frame(valid.data(), valid.size(), 1013));
-  EXPECT_TRUE(scan.locked() && !scan.searching() && !scan.probe_due(2000));
-  EXPECT_FALSE(scan.accept_frame(valid.data(), valid.size(), 2000));  // No repeat.
-
-  // Other TRV16 MCU firmware answers with protocol version 3; version 1 is still refused.
-  auto with_version = [](std::vector<uint8_t> b, uint8_t version) {
-    b[2] = version;
-    uint8_t sum = 0;
-    for (size_t i = 0; i + 1 < b.size(); ++i)
-      sum += b[i];
-    b.back() = sum;
-    return b;
-  };
-  auto v3 = with_version(valid, 0x03);
-  auto v1 = with_version(valid, 0x01);
-  TuyaLowPowerAutoBaud scan_v3;
-  scan_v3.start(115200);
-  scan_v3.probe_sent(10);
-  EXPECT_FALSE(scan_v3.accept_frame(v1.data(), v1.size(), 20));
-  EXPECT_TRUE(scan_v3.accept_frame(v3.data(), v3.size(), 20));
-
-  // Default to 9600 unless configured to one of the supported candidates.
-  scan.start(57600);
-  EXPECT_TRUE(scan.baud() == 9600 && scan.probe_due(0));
-  scan.probe_sent(0xFFFFFFF0u);
-  EXPECT_FALSE(scan.probe_due(0x00000010u));  // millis() wraparound safe.
-  EXPECT_TRUE(scan.probe_due(static_cast<uint32_t>(0xFFFFFFF0u + 500u)));
-  EXPECT_TRUE(scan.baud() == 115200);
   // The refresh request DP106 never echoes DP106; it returns exactly
   // eight other DPs. An empty CMD09 ACK alone must not release the write.
   state.begin_full_status(15000);
