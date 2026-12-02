@@ -81,6 +81,8 @@ void StandbyHTTP::track_requests_() {
     standby_policy().set_http_idle(false);
     next();
   });
+  // web_server's setup() started the listener earlier; a request it accepted since then counts as seen
+  this->request_seen_.store(true, std::memory_order_release);
 #endif
 }
 
