@@ -361,7 +361,7 @@ class APIConnection final : public APIServerConnectionBase {
   /// lets the CPU sleep with the connection open checks this before it sleeps.
   bool is_idle() const {
     return !this->flags_.remove && this->helper_->can_write_without_blocking() && !this->helper_->is_socket_ready() &&
-           !this->flags_.may_have_remaining_data && this->deferred_batch_.empty();
+           !this->flags_.may_have_remaining_data && this->deferred_batch_.empty() && this->iterator_idle_();
   }
   /// Get peer name (IP address) into caller-provided buffer, returns buf for convenience
   const char *get_peername_to(std::span<char, socket::SOCKADDR_STR_LEN> buf) const {
@@ -486,6 +486,18 @@ class APIConnection final : public APIServerConnectionBase {
   // Send keepalive ping or disconnect unresponsive client.
   // Cold path — extracted from loop() to reduce instruction cache pressure.
   void __attribute__((noinline)) check_keepalive_(uint32_t now);
+
+  // No entity iterator, no pending on_client_synced callback and no state subscription cursor runs
+  bool iterator_idle_() const {
+    // CLIENT_SYNCED_PENDING is work too: the callback runs on a later loop pass without a client message
+    if (this->active_iterator_ != ActiveIterator::NONE)
+      return false;
+#ifdef USE_API_HOMEASSISTANT_STATES
+    if (this->state_subs_at_ >= 0)
+      return false;
+#endif
+    return true;
+  }
 
   // Process active iterator (list_entities/initial_state) during connection setup.
   // Extracted from loop() — only runs during initial handshake, NONE in steady state.
