@@ -263,11 +263,14 @@ def _final_validate(config: ConfigType) -> ConfigType:
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
-async def _participant(header: str, var_id: ID, *args: object) -> cg.MockObj:
+async def _participant(
+    header: str, var_id: ID, *args: object, registers: bool = True
+) -> cg.MockObj:
     cg.add_global(cg.RawStatement(f'#include "esphome/components/{DOMAIN}/{header}"'))
     var = cg.new_Pvariable(var_id, *args)
     await cg.register_component(var, {})
-    request_participant_slot()
+    if registers:
+        request_participant_slot()
     return var
 
 
@@ -343,7 +346,9 @@ async def to_code(config: ConfigType) -> None:
                 keepalive[CONF_PING_INTERVAL].total_seconds,
                 keepalive[CONF_HOST_SLEEP],
             )
-            await _participant("xr806_wlan_fw_swap.h", keepalive[CONF_FIRMWARE_ID])
+            await _participant(
+                "xr806_wlan_fw_swap.h", keepalive[CONF_FIRMWARE_ID], registers=False
+            )
     if "mqtt" in CORE.config:
         await _participant("standby_mqtt.h", config[CONF_MQTT_ID])
     if "mdns" in CORE.config:
