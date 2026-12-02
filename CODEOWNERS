@@ -367,6 +367,7 @@ esphome/components/ld6004/* @wolph
 esphome/components/ld600x/* @hepter @wolph
 esphome/components/ledc/* @OttoWinter
 esphome/components/libretiny/* @kuba2k2
+esphome/components/libretiny_power_management/* @bavci1988
 esphome/components/libretiny_pwm/* @kuba2k2
 esphome/components/light/* @esphome/core
 esphome/components/lightwaverf/* @max246
@@ -799,6 +800,7 @@ esphome/components/xiaomi_rtcgq02lm/* @jesserockz
 esphome/components/xiaomi_xmwsdj04mmc/* @medusalix
 esphome/components/xl9535/* @mreditor97
 esphome/components/xpt2046/touchscreen/* @nielsnl68 @numo68
+esphome/components/xr806/* @bavci1988
 esphome/components/xxtea/* @clydebarrow
 esphome/components/zephyr/* @tomaszduda23
 esphome/components/zephyr_coredump/* @tomaszduda23

@@ -103,6 +103,7 @@ _WIFI_FIRST_PLATFORMS: frozenset[str] = frozenset(
         Platform.BK72XX,
         Platform.RTL87XX,
         Platform.LN882X,
+        Platform.XR806,
         # Legacy umbrella key for the LibreTiny families (bk72xx /
         # rtl87xx / ln882x); still produced by older configs that
         # haven't migrated to the per-family keys.
@@ -439,6 +440,7 @@ _POWER_SAVE_MODE_DEFAULTS = {
     Platform.BK72XX: "none",
     Platform.RTL87XX: "none",
     Platform.LN882X: "none",
+    Platform.XR806: "none",
 }
 
 
@@ -574,7 +576,13 @@ def _consume_wifi_sockets(config: ConfigType) -> ConfigType:
     DHCP/DNS). On ESP32, CONFIG_LWIP_MAX_SOCKETS only controls the POSIX socket
     layer — DHCP/DNS use raw udp_new() which bypasses it entirely.
     """
-    if not (CORE.is_bk72xx or CORE.is_rtl87xx or CORE.is_ln882x or CORE.is_rp2):
+    if not (
+        CORE.is_bk72xx
+        or CORE.is_rtl87xx
+        or CORE.is_ln882x
+        or CORE.is_xr806
+        or CORE.is_rp2
+    ):
         return config
     from esphome.components import socket
 
@@ -944,9 +952,9 @@ async def to_code(config):
                         f"WIFI_AP_WISP_DNS_{i}", int.from_bytes(ip.packed, "little")
                     )
         cg.add_define("USE_WIFI_AP")
-        # The LN882H radio cannot run the AP and STA together; the fallback AP
-        # takes turns with the networks instead.
-        if CORE.is_ln882x:
+        # The LN882H and XR806 radios cannot run the AP and STA together; the
+        # fallback AP takes turns with the networks instead.
+        if CORE.is_ln882x or CORE.is_xr806:
             cg.add_define("USE_WIFI_AP_EXCLUSIVE")
         # The Pico W driver drops the AP station events; wifi_component_pico_w.cpp counts them
         if CORE.is_rp2:
@@ -1249,6 +1257,17 @@ def request_wifi_scan_results_lock() -> None:
     CORE.data[SCAN_RESULTS_LOCK_KEY] = True
 
 
+def configured_power_save_mode() -> str | None:
+    """Return the station's power_save_mode, for final validation.
+
+    None without wifi, or on a platform that has no default and none was set. This is the configured mode;
+    force_power_save_off() may still keep the station out of power save.
+    """
+    if (config := fv.full_config.get().get(DOMAIN)) is None:
+        return None
+    return config.get(CONF_POWER_SAVE_MODE)
+
+
 def force_power_save_off(reason: str) -> None:
     """Keep the station out of WiFi power save regardless of power_save_mode.
 
@@ -1424,6 +1443,7 @@ FILTER_SOURCE_FILES = filter_source_files_from_platform(
             PlatformFramework.BK72XX_ARDUINO,
             PlatformFramework.RTL87XX_ARDUINO,
             PlatformFramework.LN882X_ARDUINO,
+            PlatformFramework.XR806_ARDUINO,
         },
         "wifi_component_pico_w.cpp": {PlatformFramework.RP2_ARDUINO},
     }

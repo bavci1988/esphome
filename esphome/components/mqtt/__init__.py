@@ -81,6 +81,7 @@ from esphome.const import (
     PLATFORM_ESP8266,
     PLATFORM_LN882X,
     PLATFORM_RTL87XX,
+    PLATFORM_XR806,
     Framework,
     PlatformFramework,
 )
@@ -132,6 +133,27 @@ TOPIC_PREFIX_MAX_LEN = 64  # Default is device name, typically short
 DISCOVERY_PREFIX_MAX_LEN = 64  # Default is "homeassistant" (13 chars)
 # Size of the stack buffer topics are built into (static_assert in mqtt_client.cpp)
 MQTT_DEFAULT_TOPIC_MAX_LEN = 248
+
+
+def configured_keepalive() -> cv.TimePeriod | None:
+    """Return the MQTT keepalive, for final validation; None without mqtt.
+
+    The client pings once a keepalive has passed without other traffic, and brokers drop it after 1.5
+    keepalives without a message.
+    """
+    if (config := fv.full_config.get().get(DOMAIN)) is None:
+        return None
+    return config[CONF_KEEPALIVE]
+
+
+def configured_reboot_timeout() -> cv.TimePeriod | None:
+    """Return how long the device waits for a broker connection before it reboots, for final validation.
+
+    None without mqtt; 0 when it never reboots.
+    """
+    if (config := fv.full_config.get().get(DOMAIN)) is None:
+        return None
+    return config[CONF_REBOOT_TIMEOUT]
 
 
 def validate_message_just_topic(value):
@@ -432,6 +454,7 @@ CONFIG_SCHEMA = cv.All(
                 bk72xx=16384,
                 rtl87xx=16384,
                 ln882x=16384,
+                xr806=16384,
             ): cv.All(cv.validate_bytes, cv.int_range(min=512, max=1048576)),
             cv.SplitDefault(CONF_IDF_SEND_ASYNC, esp32=False): cv.All(
                 cv.boolean, cv.only_on_esp32
@@ -515,6 +538,7 @@ CONFIG_SCHEMA = cv.All(
             PLATFORM_ESP32,
             PLATFORM_ESP8266,
             PLATFORM_LN882X,
+            PLATFORM_XR806,
             PLATFORM_RTL87XX,
         ]
     ),
