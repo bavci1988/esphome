@@ -41,6 +41,10 @@ static bool network_is_connected() {
 }
 
 void TuyaUART::setup() {
+#ifdef USE_TUYA_LOW_POWER
+  // Validation rejects force_time_sync and status_pin for this protocol.
+  this->setup_low_power_();
+#else
   this->set_interval(HEARTBEAT_INTERVAL_ID, 15000, [this] { this->send_empty_command_(TuyaCommandType::HEARTBEAT); });
 #ifdef USE_TIME
   if (this->force_time_sync_) {
@@ -52,16 +56,25 @@ void TuyaUART::setup() {
   if (this->status_pin_ != nullptr) {
     this->status_pin_->digital_write(false);
   }
+#endif
 }
 
 void TuyaUART::loop() {
+#ifdef USE_TUYA_LOW_POWER
+  if (this->available() != 0)
+    this->on_low_power_rx_byte_();
+#endif
   auto handler = [this](const uint8_t *frame, size_t len) { return this->handle_frame_(frame, len); };
   // Holds commands back for the whole read, the idle search and its log lines included
   this->handling_frame_ = true;
   this->read_frames(this->reader_, handler, App.get_loop_component_start_time(), this->last_rx_char_timestamp_,
                     RECEIVE_TIMEOUT);
   this->handling_frame_ = false;
+#ifdef USE_TUYA_LOW_POWER
+  this->loop_low_power_();
+#else
   process_command_queue_();
+#endif
 }
 
 void TuyaUART::dump_config() {
@@ -72,6 +85,9 @@ void TuyaUART::dump_config() {
 // Also logged again once the MCU reports its datapoints
 void TuyaUART::dump_mcu_config_() {
   ESP_LOGCONFIG(TAG, "Tuya:");
+#ifdef USE_TUYA_LOW_POWER
+  ESP_LOGCONFIG(TAG, "  Protocol: low_power");
+#endif
   if (this->init_state_ != TuyaInitState::INIT_DONE) {
     if (this->init_failed_) {
       ESP_LOGCONFIG(TAG, "  Initialization failed. Current init_state: %u", static_cast<uint8_t>(this->init_state_));
@@ -104,6 +120,10 @@ void warn_too_long(size_t len) {
 }
 
 bool TuyaUART::handle_frame_(const uint8_t *frame, size_t len) {
+#ifdef USE_TUYA_LOW_POWER
+  // Each frame, also one with a bad checksum, ends a pending sleep grant, as its first byte would
+  this->on_low_power_rx_byte_();
+#endif
   // Last byte: sum of all bytes before it, header included, modulo 256
   const uint8_t rx_checksum = frame[len - 1];
   const uint8_t calc_checksum = sum_bytes(frame, len - 1);
@@ -113,6 +133,13 @@ bool TuyaUART::handle_frame_(const uint8_t *frame, size_t len) {
   }
   const uint8_t version = frame[2];
   const uint8_t command = frame[3];
+#ifdef USE_TUYA_LOW_POWER
+  // Low-power MCUs frame with version 0 or 3
+  if (version != 0 && version != 3) {
+    ESP_LOGW(TAG, "Invalid low-power MCU frame version: %u", version);
+    return false;
+  }
+#endif
   const uint8_t *message_data = frame + TuyaLength::PAYLOAD_AT;
   const size_t length = len - TuyaLength::PAYLOAD_AT - 1;
 #if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_VERBOSE
@@ -125,6 +152,9 @@ bool TuyaUART::handle_frame_(const uint8_t *frame, size_t len) {
 }
 
 void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *buffer, size_t len) {
+#ifdef USE_TUYA_LOW_POWER
+  this->handle_low_power_frame_(command, version, buffer, len);
+#else
   TuyaCommandType command_type = (TuyaCommandType) command;
 
   if (this->expected_response_.has_value() && this->expected_response_ == command_type) {
@@ -326,6 +356,7 @@ void TuyaUART::handle_command_(uint8_t command, uint8_t version, const uint8_t *
     default:
       ESP_LOGE(TAG, "Invalid command (0x%02X) received", command);
   }
+#endif
 }
 
 void TuyaUART::handle_datapoints_(const uint8_t *buffer, size_t len) {
@@ -451,6 +482,9 @@ void TuyaUART::send_raw_command_(TuyaCommand command) {
 }
 
 void TuyaUART::process_command_queue_() {
+#ifdef USE_TUYA_LOW_POWER
+  this->process_low_power_queue_();
+#else
   uint32_t now = millis();
   uint32_t delay = now - this->last_command_timestamp_;
 
@@ -479,6 +513,7 @@ void TuyaUART::process_command_queue_() {
     if (!this->expected_response_.has_value())
       this->command_queue_.erase(command_queue_.begin());
   }
+#endif
 }
 
 void TuyaUART::send_command_(TuyaCommand command) {
@@ -492,6 +527,9 @@ void TuyaUART::send_empty_command_(TuyaCommandType command) {
 
 void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
                                       size_t len) {
+#ifdef USE_TUYA_LOW_POWER
+  this->send_low_power_datapoint_(datapoint_id, datapoint_type, data, len);
+#else
   std::vector<uint8_t> buffer;
   buffer.reserve(4 + len);
   buffer.push_back(datapoint_id);
@@ -501,6 +539,7 @@ void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType da
   buffer.insert(buffer.end(), data, data + len);
 
   this->send_command_(TuyaCommand{.cmd = TuyaCommandType::DATAPOINT_DELIVER, .payload = std::move(buffer)});
+#endif
 }
 
 void TuyaUART::set_status_pin_() {
