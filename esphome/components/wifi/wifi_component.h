@@ -91,8 +91,6 @@ struct SavedWifiSettings {
 } PACKED;  // NOLINT
 
 struct SavedWifiFastConnectSettings {
-  // fnv1 hash of the network's SSID: a record of another network (e.g. before wifi.configure) is not used
-  uint32_t ssid_hash;
   uint8_t bssid[6];
   uint8_t channel;
   int8_t ap_index;
