@@ -10,8 +10,14 @@
 #include "esphome/components/power_management/power_management.h"
 #include "esphome/core/application.h"
 #include "esphome/core/component.h"
+#include "esphome/core/helpers.h"
 #include "standby_policy.h"
 #include "standby_state.h"
+
+// Set by the build to the number of participants it registers
+#ifndef LIBRETINY_POWER_MANAGEMENT_PARTICIPANT_COUNT
+#define LIBRETINY_POWER_MANAGEMENT_PARTICIPANT_COUNT 0
+#endif
 
 namespace esphome::libretiny_power_management {
 
@@ -130,14 +136,12 @@ class StandbyController final : public power_management::PowerManagementComponen
   void set_auto_slow_rates_(bool slow);
 
   static constexpr uint8_t NO_WAKE_PIN = 0xFF;
-  // MCU UART + WLAN + API + OTA + mDNS + HTTP + MQTT, plus one board owner
-  static constexpr size_t MAX_PARTICIPANTS = 8;
   static constexpr uint32_t HANDSHAKE_PREFLIGHT_TIMEOUT_MS = 2000;
   static constexpr uint32_t PREFLIGHT_TIMEOUT_MS = 10000;
 
-  StandbyParticipant *participants_[MAX_PARTICIPANTS]{};
+  // One slot per participant the build registers (request_participant_slot() in __init__.py)
+  StaticVector<StandbyParticipant *, LIBRETINY_POWER_MANAGEMENT_PARTICIPANT_COUNT> participants_{};
   StandbyState state_{};
-  size_t participant_count_{0};
   uint32_t wake_after_ms_{3000};
   // millis() of the next timer wake; valid while timer_running_. millis() keeps counting while the chip sleeps.
   uint32_t timer_deadline_ms_{0};
