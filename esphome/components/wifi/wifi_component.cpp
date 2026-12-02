@@ -1317,7 +1317,9 @@ void WiFiComponent::save_wifi_sta(const char *ssid, const char *password) {
   // The saved access point and channel belong to the network saved before; the next start must not use them
   SavedWifiFastConnectSettings cleared{};
   cleared.ap_index = -1;
-  this->fast_connect_pref_.save(&cleared);
+  // Written out before the credentials, so no reset in between leaves the new network with the old record
+  if (this->fast_connect_pref_.save(&cleared))
+    this->fast_connect_pref_.sync();
 #endif
   // ensure it's written immediately
   if (this->pref_.save(&save))
