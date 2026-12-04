@@ -108,11 +108,23 @@ bool XR806WiFiKeepalive::capture_frames_(api::APIConnection *client, uint32_t ma
 
 bool XR806WiFiKeepalive::start_firmware_() {
   xr806_offload_tcp tcp{};
-  const int read = xr806_offload_read_tcp(this->fd_, &tcp);
+  int read = xr806_offload_read_tcp(this->fd_, &tcp);
+  // A message the API sent just before the sleep may still wait for Home Assistant's acknowledgement (a delayed ACK
+  // takes up to about 200 ms). The firmware can only take over a connection with nothing unacknowledged; giving up
+  // here would cost the captured frames and a sleep without the keepalive, so wait for the ACK as disarm() does.
+  const uint32_t wait_start = millis();
+  while (read == 0 && !tcp.established && millis() - wait_start < ACK_WAIT_MS) {
+    delay(10);  // NOLINT: bounded; the tcpip thread processes the ACK meanwhile
+    read = xr806_offload_read_tcp(this->fd_, &tcp);
+  }
+  const uint32_t waited_ms = millis() - wait_start;
   if (read != 0 || !tcp.established) {
-    ESP_LOGW(TAG, "Not armed: TCP state %d, established %u", read, static_cast<unsigned>(tcp.established));
+    ESP_LOGW(TAG, "Not armed: TCP state %d, established %u after %" PRIu32 " ms", read,
+             static_cast<unsigned>(tcp.established), waited_ms);
     return false;
   }
+  if (waited_ms >= 10)
+    ESP_LOGD(TAG, "Waited %" PRIu32 " ms for Home Assistant to acknowledge the last message", waited_ms);
   this->snd_nxt_ = tcp.snd_nxt;
   this->rcv_nxt_ = tcp.rcv_nxt;
   if (!xr806_keepalive_start(&tcp, this->frames_, this->frame_len_, this->frame_count_, this->period_s_,
