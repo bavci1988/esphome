@@ -37,8 +37,10 @@ static constexpr uint32_t PERIOD_SLACK_MS = 1000;
 static constexpr uint32_t HA_KEEPALIVE_MAX_FRAMES = 29;
 // The WLAN driver refused to suspend right after the host sent many held frames; wait this long after such a burst.
 static constexpr uint32_t SETTLE_MS = 2000;
-// How long one standby attempt waits for the driver's stay-awake timer, which runs for about 350 ms here.
-static constexpr uint16_t STAY_AWAKE_WAIT_MS = 500;
+// How long one standby attempt waits for the driver's stay-awake timer, which runs for about 350 ms here. Right after a
+// roam scan it ran for about 2 s; going ahead earlier failed every time (8 of 8 on the TRV16): the driver refused the
+// suspend, and each refusal cost about 1 s awake and the held frames sent again by the host.
+static constexpr uint16_t STAY_AWAKE_WAIT_MS = 2000;
 // A wait belongs to an earlier standby attempt when nothing asked for this long.
 static constexpr uint32_t STAY_AWAKE_ATTEMPT_GAP_MS = 2000;
 // The last step before the sleep waits at most this long for the timer; broadcasts at every DTIM keep it running.
