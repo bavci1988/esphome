@@ -269,6 +269,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool lp_v3_report_pending_{false};
   // The MCU sent a report nobody asked for: it pushes changes, so the status poll is not needed.
   bool lp_v3_pushes_{false};
+  bool lp_v3_late_reply_{false};  // A CMD06/CMD08 was given up on: the next CMD07 may be its late answer
   enum class UpdateProbe : uint8_t { UPDATE_PROBE_IDLE, UPDATE_PROBE_PENDING, UPDATE_PROBE_SENT };
   UpdateProbe lp_update_probe_{UpdateProbe::UPDATE_PROBE_IDLE};
   uint32_t lp_update_probe_size_{0};
@@ -311,6 +312,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   // A product query waiting for the wake pulse to end.
   ProductProbe lp_probe_pending_{ProductProbe::PRODUCT_PROBE_NONE};
   bool lp_mcu_wake_pulse_active_{false};
+  HighFrequencyLoopRequester lp_high_freq_;  // While a wake pulse runs, so it ends on time
   uint8_t lp_network_status_{0xFF};
   int8_t lp_wake_input_{-1};  // wk in the host's pin numbering
   TuyaLowPowerWireTransactions lp_wire_{};

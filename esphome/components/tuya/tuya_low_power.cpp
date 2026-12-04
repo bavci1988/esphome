@@ -32,6 +32,8 @@ static constexpr uint32_t LP_MCU_SILENT_MS = 200;
 static constexpr uint32_t LP_NETWORK_STATUS_INTERVAL_ID = 1;
 // After the quick CMD01 retries fail, ask again every 30 s until the MCU answers.
 static constexpr uint32_t LP_PRODUCT_SLOW_RETRY_MS = 30000;
+// The MCU reports on every wake: for this long after a wake pulse, a write does not wait for its reports to end.
+static constexpr uint32_t LP_MCU_WAKE_REPORTS_MS = 1000;
 // Pending writes; a newer write to the same datapoint replaces the queued one.
 static constexpr size_t LP_MAX_QUEUED_COMMANDS = 8;
 
@@ -63,10 +65,7 @@ void TuyaUART::setup_low_power_() {
   this->init_state_ = TuyaInitState::INIT_PRODUCT;
   this->lp_uart_rx_errors_.reset(this->low_power_uart_rx_error_count_());
   this->setup_low_power_sleep_();
-  if (this->mcu_wake_pin_ != nullptr) {
-    this->mcu_wake_pin_->setup();
-    this->mcu_wake_pin_->digital_write(false);  // Inactive logical level.
-  }
+  setup_output_pin(this->mcu_wake_pin_, false);  // Inactive logical level
   // With auto_baud the scan sends CMD01 at each candidate rate, as the original WXU does
   if (!this->start_low_power_autobaud_())
     this->send_low_power_product_query_(false);
@@ -197,6 +196,11 @@ void TuyaUART::handle_low_power_frame_(uint8_t command, uint8_t version, const u
   this->lp_mcu_heard_ms_ = millis();
   if (!this->low_power_autobaud_frame_(command, buffer, len))
     return;
+  // A malformed report confirms nothing and leaves an overdue write to its fallback status query
+  if (command == 0x07 && !valid_datapoints(buffer, len)) {
+    ESP_LOGW(LP_TAG, "Rejecting malformed MCU CMD07 report");
+    return;
+  }
 
   // CMD01/CMD02/CMD09 are answered by the matching command; a version-3 write (CMD06) or status query (CMD08) by
   // the CMD07 report. CMD05 reports never consume a queued command.
@@ -208,12 +212,8 @@ void TuyaUART::handle_low_power_frame_(uint8_t command, uint8_t version, const u
       ESP_LOGW(LP_TAG, "Discarding overdue MCU ACK CMD 0x%02X; recovery required", command);
       return;
     }
+    this->lp_v3_late_reply_ = true;
     this->expected_response_.reset();
-  }
-  // A malformed report confirms no write or status query
-  if (command == 0x07 && !valid_datapoints(buffer, len)) {
-    ESP_LOGW(LP_TAG, "Rejecting malformed MCU CMD07 report");
-    return;
   }
   const bool answered = this->lp_wire_.complete(command, len);
   if (answered)
@@ -349,6 +349,7 @@ void TuyaUART::begin_mcu_wake_pulse_() {
   // millis(), not the loop time: the pulse may start late in a loop pass and must last its full length.
   this->lp_mcu_wake_pulse_until_ = millis() + this->lp_product_.mcu_wake_pulse_ms;
   this->lp_mcu_wake_pulse_active_ = true;
+  this->lp_high_freq_.start();
 }
 
 // Ends a finished wake pulse and sends what waited for it. True while the pulse still runs:
@@ -360,6 +361,7 @@ bool TuyaUART::mcu_wake_pulse_running_() {
     return true;
   this->mcu_wake_pin_->digital_write(false);
   this->lp_mcu_wake_pulse_active_ = false;
+  this->lp_high_freq_.stop();
   // Counted from the end of the pulse, so the command goes out before the MCU falls asleep again.
   this->lp_mcu_woken_ms_ = millis();
   this->lp_mcu_wake_fresh_ = true;
@@ -660,6 +662,7 @@ void TuyaUART::process_low_power_queue_() {
   const bool unconfirmed_write = this->lp_wire_.command() == 0x06;
   if (this->lp_wire_.abandon_report(now)) {
     // No quarantine: MCU firmware 1.0.9 applies writes without a CMD07 report. Ask for the state instead.
+    this->lp_v3_late_reply_ = true;
     this->expected_response_.reset();
     if (unconfirmed_write) {
       ESP_LOGD(LP_TAG, "MCU did not report after the write; asking for its state");
@@ -688,14 +691,15 @@ void TuyaUART::process_low_power_queue_() {
     return;
   // Before the product info only CMD01 may go out. Writes wait until the MCU's state is known and during an MCU
   // firmware update.
-  // With a wake line, writes also wait until a report series the MCU started on its own is over. Without one,
-  // a write must go out while the MCU is still awake from its reports.
-  auto next = std::find_if(this->command_queue_.begin(), this->command_queue_.end(), [this, now](const TuyaCommand &c) {
+  // With a wake line, writes also wait for the end of reports the MCU started on its own, not of those answering a
+  // wake pulse (it reports on every wake), which end after it fell asleep. Without one, writes go while it is awake.
+  auto next = std::find_if(this->command_queue_.begin(), this->command_queue_.end(), [&](const TuyaCommand &c) {
     if (!this->lp_session_.has_product())
       return c.cmd == TuyaCommandType::PRODUCT_QUERY;
-    return !is_low_power_write(c) ||
-           (this->lp_session_.ready() && (this->mcu_wake_pin_ == nullptr || this->lp_session_.quiet(now)) &&
-            this->lp_mcu_update_ == McuUpdate::MCU_UPDATE_IDLE);
+    return !is_low_power_write(c) || (this->lp_session_.ready() &&
+                                      (this->mcu_wake_pin_ == nullptr || this->lp_session_.quiet(now) ||
+                                       wire_now - this->lp_mcu_woken_ms_ < LP_MCU_WAKE_REPORTS_MS) &&
+                                      this->lp_mcu_update_ == McuUpdate::MCU_UPDATE_IDLE);
   });
   if (next == this->command_queue_.end())
     return;
@@ -930,8 +934,10 @@ void TuyaUART::handle_low_power_command_(uint8_t command, uint8_t version, const
       if (!this->lp_v3_)
         return;
       this->lp_session_.observe_report(App.get_loop_component_start_time());
-      if (!this->lp_v3_pushes_ && this->lp_session_.synchronized() &&
-          App.get_loop_component_start_time() - this->lp_v3_last_poll_ms_ > 3000) {
+      if (std::exchange(this->lp_v3_late_reply_, false)) {  // The late answer to a CMD06/CMD08 given up on
+        this->lp_v3_last_poll_ms_ = App.get_loop_component_start_time();
+      } else if (!this->lp_v3_pushes_ && this->lp_session_.synchronized() &&
+                 App.get_loop_component_start_time() - this->lp_v3_last_poll_ms_ > 3000) {
         this->lp_v3_pushes_ = true;
         ESP_LOGI(LP_TAG, "MCU reports changes on its own; status polling stopped");
       }
