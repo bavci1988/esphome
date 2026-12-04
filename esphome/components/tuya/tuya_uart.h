@@ -203,6 +203,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool lp_v3_mode_acked_{false};
   // The MCU sent a report nobody asked for: it pushes changes, so the status poll is not needed.
   bool lp_v3_pushes_{false};
+  bool lp_v3_late_reply_{false};  // A CMD06/CMD08 was given up on: the next CMD07 may be its late answer
   uint32_t lp_v3_last_poll_ms_{0};
   uint32_t lp_mcu_wake_pulse_until_{0};
   uint32_t lp_mcu_woken_ms_{0};  // End of the last wake pulse
@@ -233,7 +234,8 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool lp_wake_lines_configured_ : 1 {false};
   // The wake output belongs to the host, not to the configuration
   bool lp_mcu_wake_from_host_ : 1 {false};
-#endif  // USE_TUYA_LOW_POWER
+  HighFrequencyLoopRequester lp_high_freq_;  // While a wake pulse runs, so it ends on time
+#endif                                       // USE_TUYA_LOW_POWER
   TuyaInitState init_state_ = TuyaInitState::INIT_HEARTBEAT;
   bool init_failed_{false};
   int init_retries_{0};
