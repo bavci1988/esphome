@@ -259,8 +259,8 @@ bool TuyaUART::begin_low_power_command_(const TuyaCommand &command) {
   }
   if (cmd == 0x02 && command.payload.size() == 1 && command.payload[0] == 0x04 && !this->lp_v3_)
     this->lp_session_.begin_full_status(App.get_loop_component_start_time());
-  if (cmd == 0x06 && this->lp_v3_) {
-    // Its CMD07 echo is a reply, not a report of its own.
+  if ((cmd == 0x06 || cmd == 0x08) && this->lp_v3_) {
+    // The CMD07 it causes is a reply, not a report of its own.
     this->lp_v3_last_poll_ms_ = App.get_loop_component_start_time();
   }
   if (cmd == 0x09 && command.payload.size() >= 4) {
