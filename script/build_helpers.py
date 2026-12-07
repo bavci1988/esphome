@@ -169,7 +169,7 @@ def get_platform_components(components: list[str], tests_dir: Path) -> list[str]
             if not domain_dir.is_dir():
                 continue
             domain = domain_dir.name
-            # ``components`` holds external components for the YAML build tests, not a platform
+            # "components" holds external components for the component's YAML tests
             if domain.startswith("__") or domain == "components":
                 continue
             domain_module = get_component(domain)
@@ -414,6 +414,9 @@ def compile_and_get_binary(
     # platform-independent headers need its source files. Its schema is not run, and
     # the manifest override suppresses its to_code.
     for component_name in components:
+        # A platform entry such as tuya.light is never a target platform
+        if "." in component_name:
+            continue
         component = get_component(component_name)
         if component is not None and component.is_target_platform:
             config.setdefault(component_name, {})
