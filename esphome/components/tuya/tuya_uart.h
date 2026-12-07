@@ -76,6 +76,11 @@ struct TuyaCommand {
   bool forced{false};  // a datapoint write that no newer write replaces
 };
 
+#ifdef USE_TUYA_LOW_POWER
+// A low_power datapoint write while it waits in the queue; a version-3 MCU gets it as CMD06
+constexpr auto LP_WRITE_CMD = static_cast<TuyaCommandType>(0x09);
+#endif
+
 #ifdef USE_TUYA_MCU_WATCHDOG
 namespace testing {
 class TuyaWatchdogTest;
@@ -123,8 +128,6 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void setup_low_power_();
   void loop_low_power_();
   void handle_low_power_frame_(uint8_t command, uint8_t version, const uint8_t *buffer, size_t len);
-  void send_low_power_datapoint_(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
-                                 size_t len);
   void handle_low_power_command_(uint8_t command, uint8_t version, const uint8_t *data, size_t len);
   void send_low_power_raw_command_(const TuyaCommand &command);
   void send_low_power_direct_(uint8_t command, const uint8_t *data, size_t len);
@@ -162,6 +165,14 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void dump_low_power_autobaud_() {}
 #endif
 #endif  // USE_TUYA_LOW_POWER
+  /// The command of a queued datapoint write
+  TuyaCommandType datapoint_write_cmd_() const {
+#ifdef USE_TUYA_LOW_POWER
+    if (this->low_power_)
+      return LP_WRITE_CMD;
+#endif
+    return TuyaCommandType::DATAPOINT_DELIVER;
+  }
   void send_raw_command_(const TuyaCommand &command);
   void send_frame_(TuyaCommandType cmd, const uint8_t *payload, size_t len);
   /// Whether the first queued command is written and waits for its reply or its second send
@@ -239,6 +250,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   ProductProbe lp_probe_pending_{ProductProbe::PRODUCT_PROBE_NONE};
   bool lp_mcu_wake_pulse_active_{false};
   bool low_power_{false};
+  uint8_t lp_write_datapoint_{0};  // Datapoint of the last write sent
   uint8_t lp_network_status_{0xFF};
   HighFrequencyLoopRequester lp_high_freq_;  // While a wake pulse runs, so it ends on time
 #endif                                       // USE_TUYA_LOW_POWER
