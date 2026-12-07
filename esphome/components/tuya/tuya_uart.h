@@ -81,6 +81,7 @@ enum class TuyaInitState : uint8_t {
 struct TuyaCommand {
   TuyaCommandType cmd;
   std::vector<uint8_t> payload;
+  bool forced{false};  // a datapoint write that no newer write replaces
 };
 
 /// Tuya MCU controller connected over UART (the standard Tuya serial protocol).
@@ -154,7 +155,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void send_low_power_raw_command_(const TuyaCommand &command);
   bool begin_low_power_command_(const TuyaCommand &command);
   void send_low_power_datapoint_(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
-                                 size_t len);
+                                 size_t len, bool forced);
   void handle_low_power_command_(uint8_t command, uint8_t version, const uint8_t *data, size_t len);
   void send_low_power_direct_(uint8_t command, const uint8_t *data, size_t len);
   void remember_queued_value_(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data, size_t len);
@@ -228,8 +229,8 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void process_command_queue_();
   void send_command_(TuyaCommand command);
   void send_empty_command_(TuyaCommandType command);
-  void send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
-                              size_t len) override;
+  void send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data, size_t len,
+                              bool forced) override;
   void set_status_pin_();
   void send_wifi_status_();
   uint8_t get_wifi_status_code_();
