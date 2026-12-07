@@ -96,8 +96,9 @@ class Tuya : public Component {
   void set_raw_datapoint_value_(uint8_t datapoint_id, const std::vector<uint8_t> &value, bool forced);
   /// Deliver a datapoint value to the MCU over the subclass's transport.
   /// The payload is borrowed for the duration of the call only.
+  /// A forced write is a command (a cover's STOP, then OPEN): a newer write never replaces it.
   virtual void send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
-                                      size_t len) = 0;
+                                      size_t len, bool forced) = 0;
 
   std::vector<TuyaDatapointListener> listeners_;
   std::vector<TuyaDatapoint> datapoints_;

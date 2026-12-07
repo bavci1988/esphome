@@ -276,7 +276,7 @@ bool TuyaUART::begin_low_power_command_(const TuyaCommand &command) {
 }
 
 void TuyaUART::send_low_power_datapoint_(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
-                                         size_t len) {
+                                         size_t len, bool forced) {
   if (this->lp_standby_.requested() && this->lp_session_.ready() && this->lp_wire_.idle() &&
       this->lp_host_->standby_keeps_network()) {
     // A write from the network while the MCU sleeps under a kept consent: wake the MCU first, so CMD12/00 and
@@ -303,19 +303,32 @@ void TuyaUART::send_low_power_datapoint_(uint8_t datapoint_id, TuyaDatapointType
   std::vector<uint8_t> buffer{datapoint_id, static_cast<uint8_t>(datapoint_type), static_cast<uint8_t>(len >> 8),
                               static_cast<uint8_t>(len)};
   buffer.insert(buffer.end(), data, data + len);
-  // Writes wait in the queue until the MCU's state is known; a newer value replaces a queued one.
-  for (auto &queued : this->command_queue_) {
-    if (is_low_power_write(queued) && queued.payload[0] == datapoint_id) {
-      queued.payload = std::move(buffer);
-      this->remember_queued_value_(datapoint_id, datapoint_type, data, len);
-      return;
-    }
+  // Writes wait in the queue until the MCU's state is known; a newer value replaces the last queued one of the
+  // datapoint. Forced, raw and string writes can be commands (a cover gets STOP, then OPEN): each is sent, in order.
+  const auto is_command = [](bool forced, uint8_t type) {
+    return forced || type == static_cast<uint8_t>(TuyaDatapointType::RAW) ||
+           type == static_cast<uint8_t>(TuyaDatapointType::STRING);
+  };
+  for (auto it = this->command_queue_.rbegin(); it != this->command_queue_.rend(); ++it) {
+    if (!is_low_power_write(*it) || it->payload[0] != datapoint_id)
+      continue;
+    if (is_command(forced, buffer[1]) || is_command(it->forced, it->payload[1]))
+      break;
+    it->payload = std::move(buffer);
+    this->remember_queued_value_(datapoint_id, datapoint_type, data, len);
+    return;
   }
   if (this->command_queue_.size() >= LP_MAX_QUEUED_COMMANDS) {
     ESP_LOGW(LP_TAG, "Too many pending MCU commands; dropping the DP%u write", static_cast<unsigned>(datapoint_id));
+    // The entities show the value not sent: give them back the one the MCU will have
+    this->defer([this, datapoint_id]() {
+      const TuyaDatapoint *datapoint = this->get_datapoint_(datapoint_id);
+      if (datapoint != nullptr)
+        this->handle_datapoint_(TuyaDatapoint(*datapoint));
+    });
     return;
   }
-  this->command_queue_.push_back(TuyaCommand{.cmd = LP_WRITE_CMD, .payload = std::move(buffer)});
+  this->command_queue_.push_back(TuyaCommand{.cmd = LP_WRITE_CMD, .payload = std::move(buffer), .forced = forced});
   this->remember_queued_value_(datapoint_id, datapoint_type, data, len);
   this->update_low_power_sleep_lock_();
 }
@@ -472,7 +485,7 @@ bool TuyaUART::request_low_power_refresh() {
     return true;
   }
   static constexpr uint8_t REFRESH_VALUE = 0x01;
-  this->send_datapoint_command(106, TuyaDatapointType::BOOLEAN, &REFRESH_VALUE, 1);
+  this->send_datapoint_command(106, TuyaDatapointType::BOOLEAN, &REFRESH_VALUE, 1, false);
   return true;
 }
 

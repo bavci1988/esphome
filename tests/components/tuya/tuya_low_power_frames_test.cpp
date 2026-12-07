@@ -501,6 +501,74 @@ TEST_F(TuyaLowPowerFrames, RequestBackToTheReportedValueReplacesAQueuedWrite) {
   EXPECT_EQ(sent[0].payload, (std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x00}));
 }
 
+TEST_F(TuyaLowPowerFrames, RequestBackToTheOldValueWhileAWriteIsSentGoesOut) {
+  this->handshake_(3);
+  this->uart_.sent();
+  this->receive_(200, {0x03, 0x02, {}});
+  this->receive_(300, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x05}});
+  this->step_(800);
+  this->uart_.sent();
+  this->tuya_.set_boolean_datapoint_value(1, true);
+  this->step_(1400);
+  ASSERT_EQ(this->uart_.sent().size(), 1u);
+  // Off is the last reported value, but "on" is on the wire
+  this->tuya_.set_boolean_datapoint_value(1, false);
+  this->receive_(1500, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x01}});
+  this->step_(1510);
+  const auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].payload, (std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x00}));
+}
+
+TEST_F(TuyaLowPowerFrames, ForcedWriteIsNotReplacedByANewerOne) {
+  this->handshake_(3);
+  this->uart_.sent();
+  this->receive_(200, {0x03, 0x02, {}});
+  this->receive_(300, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x05}});
+  this->step_(800);
+  this->uart_.sent();
+  // A write to DP2 is in flight, so the DP1 writes wait in the queue
+  this->tuya_.set_integer_datapoint_value(2, 9);
+  this->step_(1400);
+  ASSERT_EQ(this->uart_.sent().size(), 1u);
+  this->tuya_.force_set_boolean_datapoint_value(1, true);
+  this->tuya_.set_boolean_datapoint_value(1, false);
+  std::vector<uint8_t> values;
+  uint32_t now = 1500;
+  for (const std::vector<uint8_t> &report :
+       {std::vector<uint8_t>{0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x09},
+        std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x01}, std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x00}}) {
+    this->receive_(now, {0x03, 0x07, report});
+    this->step_(now + 10);
+    now += 100;
+    for (const auto &f : this->uart_.sent())
+      values.push_back(f.payload.back());
+  }
+  EXPECT_EQ(values, (std::vector<uint8_t>{0x01, 0x00}));
+}
+
+TEST_F(TuyaLowPowerFrames, FullQueueRepublishesTheDatapoint) {
+  this->handshake_(3);
+  this->uart_.sent();
+  this->receive_(200, {0x03, 0x02, {}});
+  this->receive_(300, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x05}});
+  this->step_(800);
+  this->uart_.sent();
+  int published = 0;
+  this->tuya_.register_listener(1, [&published](const TuyaDatapoint &) { published++; });
+  published = 0;  // Registering publishes the known value
+  this->tuya_.set_integer_datapoint_value(2, 9);
+  this->step_(1400);
+  ASSERT_EQ(this->uart_.sent().size(), 1u);
+  // Forced writes are not merged: eight of them fill the queue
+  for (uint32_t value = 0; value < 8; value++)
+    this->tuya_.force_set_integer_datapoint_value(2, value);
+  // A write that does not fit is not sent: its entities get the MCU's value back
+  this->tuya_.set_boolean_datapoint_value(1, true);
+  App.scheduler.call(millis());
+  EXPECT_EQ(published, 1);
+}
+
 TEST_F(TuyaLowPowerFrames, VersionThreeSlowStatusAfterUnreportedWriteKeepsPolling) {
   this->handshake_(3);
   this->uart_.sent();
