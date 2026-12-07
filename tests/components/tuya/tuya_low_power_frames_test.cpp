@@ -1052,6 +1052,26 @@ TEST_F(TuyaLowPowerFrames, MalformedReportLeavesAnOverdueWriteToTheStatusQuery) 
   EXPECT_EQ(sent[0].command, 0x08);
 }
 
+TEST_F(TuyaLowPowerFrames, VersionThreeReportLongAfterAnUnansweredPollIsItsOwn) {
+  this->handshake_(3);
+  this->uart_.sent();
+  this->receive_(200, {0x03, 0x02, {}});
+  this->receive_(300, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x05}});
+  this->step_(800);
+  this->uart_.sent();
+  this->step_(200 + 60000);
+  this->step_(200 + 60010);
+  ASSERT_EQ(this->uart_.sent().size(), 1u);
+  // The poll is never answered; much later the MCU reports a change on its own
+  this->step_(200 + 61600);
+  this->receive_(200 + 90000, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x01}});
+  this->uart_.sent();
+  // It pushes changes: the status polls stop
+  this->step_(200 + 90000 + 60000);
+  this->step_(200 + 90000 + 60010);
+  EXPECT_TRUE(this->uart_.sent().empty());
+}
+
 TEST_F(TuyaLowPowerFrames, VersionThreeLateAnswerToAStatusPollKeepsPolling) {
   this->handshake_(3);
   this->uart_.sent();
