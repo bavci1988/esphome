@@ -349,6 +349,8 @@ void TuyaUART::begin_mcu_wake_pulse_() {
   // millis(), not the loop time: the pulse may start late in a loop pass and must last its full length.
   this->lp_mcu_wake_pulse_until_ = millis() + this->lp_product_.mcu_wake_pulse_ms;
   this->lp_mcu_wake_pulse_active_ = true;
+  // The CMD07 that answers the pulse is not a report the MCU sent on its own
+  this->lp_v3_last_poll_ms_ = App.get_loop_component_start_time();
   this->lp_high_freq_.start();
 }
 
