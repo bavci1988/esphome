@@ -1109,4 +1109,24 @@ TEST_F(TuyaLowPowerWakeFrames, WriteGoesOutBetweenTheReportsThatAnswerTheWakePul
   EXPECT_EQ(sent[0].payload, (std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x01}));
 }
 
+TEST_F(TuyaLowPowerWakeFrames, ReportsAnsweringAWakePulseKeepTheStatusPolls) {
+  this->synchronize_v3_();
+  // Long after the last poll, a write wakes the MCU; it reports before the pulse is over
+  this->step_(10000);
+  this->tuya_.set_boolean_datapoint_value(1, true);
+  this->step_(10000);
+  this->receive_(10010, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x00}});
+  this->finish_pulse_(10020);
+  ASSERT_EQ(this->uart_.sent().size(), 1u);
+  this->receive_(10100, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x01}});
+  this->step_(10110);
+  this->uart_.sent();
+  // These were answers, not reports the MCU sends on its own: the status poll still runs
+  this->step_(10020 + 60000);
+  this->finish_pulse_(10020 + 60010);
+  const auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x08);
+}
+
 }  // namespace esphome::tuya::testing
