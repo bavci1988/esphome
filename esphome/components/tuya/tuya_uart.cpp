@@ -135,7 +135,7 @@ void TuyaUART::setup() {
 
 void TuyaUART::loop() {
 #ifdef USE_TUYA_LOW_POWER
-  if (this->available() != 0)
+  if (this->low_power_ && this->available() != 0)
     this->on_low_power_rx_byte_();
 #endif
   auto handler = [this](const uint8_t *frame, size_t len) { return this->handle_frame_(frame, len); };
@@ -303,7 +303,8 @@ void warn_too_long(size_t len) {
 bool TuyaUART::handle_frame_(const uint8_t *frame, size_t len) {
 #ifdef USE_TUYA_LOW_POWER
   // Each frame, also one with a bad checksum, ends a pending sleep grant, as its first byte would
-  this->on_low_power_rx_byte_();
+  if (this->low_power_)
+    this->on_low_power_rx_byte_();
 #endif
   // Last byte: sum of all bytes before it, header included, modulo 256
   const uint8_t rx_checksum = frame[len - 1];
