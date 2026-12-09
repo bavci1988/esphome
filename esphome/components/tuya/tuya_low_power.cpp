@@ -40,21 +40,15 @@ static bool is_low_power_write(const TuyaCommand &command) { return command.cmd 
 // The network state (CMD02), queued so it does not cross a write
 static constexpr auto LP_NETWORK_CMD = static_cast<TuyaCommandType>(0x02);
 
-// A datapoint list the decoder takes whole: types and sizes as handle_datapoints_() accepts them.
+// A datapoint list the decoder takes whole; a boolean is 0 or 1.
 static bool valid_datapoints(const uint8_t *data, size_t len) {
-  if (len < 4)
-    return false;
-  for (size_t offset = 0; offset < len;) {
-    if (len - offset < 4)
-      return false;
-    const size_t size = encode_uint16(data[offset + 2], data[offset + 3]);
-    const uint8_t type = data[offset + 1];
-    if (size > len - offset - 4 || type > 5 || ((type == 1 || type == 4) && size != 1) || (type == 2 && size != 4) ||
-        (type == 5 && size != 1 && size != 2 && size != 4) || (type == 1 && data[offset + 4] > 1))
-      return false;
-    offset += 4 + size;
+  size_t size = len < 4 ? 0 : 1;
+  for (size_t offset = 0; size != 0 && offset < len; offset += size) {
+    size = report_entry_size(data + offset, len - offset);
+    if (size != 0 && data[offset + 1] == static_cast<uint8_t>(TuyaDatapointType::BOOLEAN) && data[offset + 4] > 1)
+      size = 0;
   }
-  return true;
+  return size != 0;
 }
 
 void TuyaUART::setup_low_power_() {
@@ -290,8 +284,11 @@ void TuyaUART::process_low_power_queue_() {
     // No quarantine: MCU firmware 1.0.9 applies some writes without a CMD07 report. Ask for the state instead.
     this->lp_v3_late_reply_ = true;
     this->expected_response_.reset();
-    if (unreported_write)
+    if (unreported_write) {
+      // The full status that follows decides again what is known; until then writes wait
+      this->lp_session_.reset_status();
       this->command_queue_.insert(this->command_queue_.begin(), TuyaCommand{.cmd = TuyaCommandType(0x08)});
+    }
   } else if (this->lp_wire_.expire(now)) {
     this->expected_response_.reset();
     this->lp_session_.command_timeout();
@@ -431,6 +428,7 @@ void TuyaUART::finish_low_power_sync_() {
   this->mark_initialized_();
   this->mcu_ready_callback_.call();  // Once: init_state_ stays INIT_DONE
   ESP_LOGI(LP_TAG, "MCU status synchronized");
+  this->dump_mcu_config_();
 }
 
 void TuyaUART::handle_low_power_command_(uint8_t command, uint8_t version, const uint8_t *data, size_t len) {
@@ -487,7 +485,7 @@ void TuyaUART::handle_low_power_command_(uint8_t command, uint8_t version, const
         this->lp_wire_.recovered();
       if (this->init_state_ != TuyaInitState::INIT_DONE)
         this->init_state_ = TuyaInitState::INIT_DATAPOINT;
-      ESP_LOGI(LP_TAG, "MCU PID %s version %s", this->lp_product_.pid.data(), this->lp_product_.version.data());
+      ESP_LOGI(LP_TAG, "MCU PID %s version %s", incoming.pid.data(), incoming.version.data());
       this->configure_low_power_wake_lines_();
       this->send_low_power_network_();
       return;
