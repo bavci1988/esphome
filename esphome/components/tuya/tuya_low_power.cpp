@@ -166,6 +166,7 @@ void TuyaUART::finish_low_power_sync_() {
     this->mark_initialized_();
   }
   ESP_LOGI(LP_TAG, "MCU status synchronized for current product epoch (protocol version %u)", this->lp_v3_ ? 3u : 0u);
+  this->dump_mcu_config_();
 }
 
 void TuyaUART::poll_low_power_v3_status_() {
@@ -683,6 +684,8 @@ void TuyaUART::process_low_power_queue_() {
     this->expected_response_.reset();
     if (unconfirmed_write) {
       ESP_LOGD(LP_TAG, "MCU did not report after the write; asking for its state");
+      // The full status that follows decides again what is known; until then writes wait
+      this->lp_session_.reset_status();
       this->command_queue_.insert(this->command_queue_.begin(), TuyaCommand{.cmd = TuyaCommandType(0x08)});
     }
   } else if (this->lp_wire_.expire(now)) {

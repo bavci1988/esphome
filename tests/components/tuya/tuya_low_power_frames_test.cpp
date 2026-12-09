@@ -468,9 +468,11 @@ TEST_F(TuyaLowPowerFrames, VersionThreeWriteWithoutReportNeedsNoResync) {
   auto sent = this->uart_.sent();
   ASSERT_EQ(sent.size(), 1u);
   EXPECT_EQ(sent[0].command, 0x08);
-  // The answer shows the new value; then the waiting write goes out
+  // The answer shows the new value; the waiting write goes out once the status series has been quiet
   this->receive_(3000, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x01, 0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x05}});
   this->step_(3010);
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->step_(3510);
   sent = this->uart_.sent();
   ASSERT_EQ(sent.size(), 1u);
   EXPECT_EQ(sent[0].command, 0x06);
