@@ -10,6 +10,8 @@ def override_manifest(manifest: ComponentManifestOverride) -> None:
         # The frame tests drive TuyaUART with the low_power protocol and auto_baud compiled in
         cg.add_define("USE_TUYA_LOW_POWER")
         cg.add_define("USE_TUYA_LOW_POWER_AUTO_BAUD")
+        # The dimmer tests set brightness, which an on/off only build leaves out
+        cg.add_define("USE_LIGHT_BRIGHTNESS")
         # the host tests cover the watchdog, which the config of a device compiles in
         cg.add_define("USE_TUYA_MCU_WATCHDOG")
 
