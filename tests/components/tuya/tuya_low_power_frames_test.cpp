@@ -232,6 +232,7 @@ class FakeHost final : public TuyaLowPowerHost {
   void request_standby(bool requested) override { this->standby = requested; }
   bool standby_requested() const override { return this->standby; }
   bool network_quiescing() const override { return false; }
+  uint32_t uart_rx_error_count() const override { return this->rx_errors; }
   int configure_wake_lines(int wake_gpio, int /*mcu_wake_gpio*/, bool /*mcu_wake_active_high*/,
                            bool create_mcu_wake_output) override {
     this->output_created = create_mcu_wake_output;
@@ -248,6 +249,7 @@ class FakeHost final : public TuyaLowPowerHost {
   bool quiesced{true};
   bool preflight{false};
   bool standby{false};
+  uint32_t rx_errors{0};
 };
 
 // Records the level of the wake line to the MCU
@@ -802,6 +804,43 @@ TEST_F(TuyaLowPowerSleep, FlushFailureBlocksSleep) {
   this->uart_.flush_result = uart::UARTFlushResult::UART_FLUSH_RESULT_SUCCESS;
   this->receive_(12000, {0x00, 0x38, {0x00}});
   EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x01}}));
+}
+
+TEST_F(TuyaLowPowerSleep, UartRxErrorResynchronizesAndBlocksSleep) {
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  this->host_.rx_errors = 1;
+  this->step_(1000);
+  EXPECT_TRUE(this->sent_().empty());
+  // The state is not trusted any more: a sleep request is answered with busy, and as the MCU is awake the
+  // product info is asked for again at once
+  this->receive_(1100, {0x00, 0x38, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x01}, {0x01}}));
+  EXPECT_FALSE(this->host_.standby);
+}
+
+TEST_F(TuyaLowPowerFrames, VersionThreeRefreshAsksForTheStatus) {
+  EXPECT_FALSE(this->tuya_.request_low_power_refresh());  // Not synchronized yet
+  this->synchronize_v3_();
+  EXPECT_STREQ(this->tuya_.low_power_mcu_version(), "1.0.0");
+  EXPECT_TRUE(this->tuya_.request_low_power_refresh());
+  this->step_(1400);
+  auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x08);
+}
+
+TEST_F(TuyaLowPowerFrames, VersionZeroRefreshSetsDatapoint106) {
+  this->handshake_(0);
+  this->receive_(200, {0x00, 0x02, {}});
+  this->receive_(300, {0x00, 0x05, {0x01, 0x01, 0x00, 0x01, 0x00}});
+  this->step_(800);
+  this->uart_.sent();
+  EXPECT_TRUE(this->tuya_.request_low_power_refresh());
+  this->step_(1400);
+  auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x09);
+  EXPECT_EQ(sent[0].payload, (std::vector<uint8_t>{106, 0x01, 0x00, 0x01, 0x01}));
 }
 
 TEST_F(TuyaLowPowerFrames, MalformedReportLeavesAnOverdueWriteToTheStatusQuery) {

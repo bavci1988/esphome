@@ -54,10 +54,44 @@ static bool valid_datapoints(const uint8_t *data, size_t len) {
 void TuyaUART::setup_low_power_() {
   this->init_state_ = TuyaInitState::INIT_PRODUCT;
   this->setup_low_power_sleep_();
+  this->lp_uart_rx_errors_.reset(this->low_power_uart_rx_error_count_());
   setup_output_pin(this->mcu_wake_pin_, false);  // Inactive logical level
   if (!this->start_low_power_autobaud_())
     this->send_low_power_product_query_(false);
   this->set_interval(LP_NETWORK_STATUS_INTERVAL_ID, 1000, [this] { this->send_low_power_network_(); });
+}
+
+bool TuyaUART::check_low_power_uart_rx_errors_() {
+  const uint32_t count = this->low_power_uart_rx_error_count_();
+  if (!this->lp_uart_rx_errors_.observe(count, this->low_power_autobaud_searching_()))
+    return false;
+  // A report or ACK may have been lost: nothing known about the MCU is trusted until the product info and the
+  // full status arrived again
+  ESP_LOGW(LP_TAG, "MCU UART lost or damaged received bytes (%" PRIu32 " in all); resynchronizing", count);
+  this->preempt_low_power_sleep_();
+  this->reader_.reset();
+  this->expected_response_.reset();
+  this->lp_session_.command_timeout();
+  this->lp_wire_.transport_fault();  // A write that may have reached the MCU is not sent again
+  this->lp_network_status_ = 0xFF;
+  this->begin_low_power_product_retry_(App.get_loop_component_start_time());
+  // As after an ACK timeout: unsent writes wait for the full resync, queued handshake commands are stale
+  auto &queue = this->command_queue_;
+  queue.erase(std::remove_if(queue.begin(), queue.end(), [](const TuyaCommand &c) { return !is_low_power_write(c); }),
+              queue.end());
+  return true;
+}
+
+bool TuyaUART::request_low_power_refresh() {
+  if (!this->lp_session_.ready())
+    return false;
+  if (this->lp_v3_) {
+    this->send_empty_command_(static_cast<TuyaCommandType>(0x08));
+  } else {
+    static constexpr uint8_t REFRESH = 1;
+    this->send_datapoint_write(106, TuyaDatapointType::BOOLEAN, &REFRESH, 1, true);
+  }
+  return true;
 }
 
 void TuyaUART::loop_low_power_() {

@@ -133,6 +133,8 @@ void TuyaUART::setup() {
 
 void TuyaUART::loop() {
 #ifdef USE_TUYA_LOW_POWER
+  if (this->low_power_ && this->check_low_power_uart_rx_errors_())
+    this->discard_available();  // Bytes after a lost or damaged one cannot form a trusted frame
   if (this->low_power_ && this->available() != 0)
     this->on_low_power_rx_byte_();
 #endif

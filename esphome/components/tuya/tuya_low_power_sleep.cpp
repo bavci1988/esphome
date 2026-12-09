@@ -140,7 +140,7 @@ const LogString *TuyaUART::low_power_link_blocker_(bool in_frame_handler) const 
     return LOG_STR("product query retry");
   if (App.get_loop_component_start_time() - this->lp_wake_guard_ms_ < LP_WAKE_GUARD_MS)
     return LOG_STR("wake guard");
-  if (!this->parent_->is_connected())
+  if (!this->parent_->is_connected() || !this->lp_uart_rx_errors_.unchanged(this->low_power_uart_rx_error_count_()))
     return LOG_STR("UART error");
   if (this->lp_standby_.recovery_required())
     return LOG_STR("standby recovery");

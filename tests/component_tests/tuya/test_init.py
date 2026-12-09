@@ -276,3 +276,35 @@ def test_invalid_heartbeat_is_reported_at_its_key() -> None:
         )
 
     assert excinfo.value.path == [CONF_HEARTBEAT]
+
+
+REFRESH_CONFIG = """
+esphome:
+  name: tuya-refresh
+  on_boot:
+    - tuya.refresh:
+        tuya_id: tuya_mcu
+esp32:
+  board: esp32dev
+uart:
+  id: uart_tuya
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 9600
+tuya:
+  id: tuya_mcu
+  uart_id: uart_tuya
+"""
+
+
+@pytest.mark.parametrize(
+    ("protocol", "valid"), [("low_power", True), ("standard", False)]
+)
+def test_refresh_requires_low_power(tmp_path: Path, protocol: str, valid: bool) -> None:
+    errors = _validation_errors(REFRESH_CONFIG + f"  protocol: {protocol}\n", tmp_path)
+    if valid:
+        assert errors == []
+    else:
+        assert any("tuya.refresh requires protocol: low_power" in e for e in errors), (
+            errors
+        )

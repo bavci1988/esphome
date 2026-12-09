@@ -15,6 +15,7 @@
 #include "tuya_low_power_host.h"
 #include "tuya_low_power_product.h"
 #include "tuya_low_power_standby_state.h"
+#include "tuya_low_power_uart_errors.h"
 #include "tuya_low_power_wire_transactions.h"
 #ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
 #include "tuya_low_power_autobaud.h"
@@ -111,6 +112,11 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   /// Connects the platform's power management; call before setup(). The calls below follow the contract in
   /// tuya_low_power_host.h and run on the main loop thread.
   void set_low_power_host(TuyaLowPowerHost *host) { this->lp_host_ = host; }
+  /// The version from the MCU's product info, empty before it arrived.
+  const char *low_power_mcu_version() const { return this->lp_product_.version.data(); }
+  /// Asks the MCU for its full state again: version 3 with the status query (CMD08), version 0 by setting DP106,
+  /// which the HC32 firmware answers with all datapoints. False while the MCU state is not synchronized.
+  bool request_low_power_refresh();
   /// True when the module may enter standby now. Returns false once on purpose right after it sent CMD12/01. After
   /// every false return, call low_power_standby_cancelled() and try again later.
   bool low_power_prepare_for_standby();
@@ -162,6 +168,11 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void begin_low_power_product_retry_(uint32_t now);
   void poll_low_power_product_recovery_();
   void finish_low_power_sync_();
+  /// True when the MCU UART counted new RX errors: the link is resynchronized as after an ACK timeout.
+  bool check_low_power_uart_rx_errors_();
+  uint32_t low_power_uart_rx_error_count_() const {
+    return this->lp_host_ != nullptr ? this->lp_host_->uart_rx_error_count() : 0;
+  }
   // The sleep handshake, in tuya_low_power_sleep.cpp
   void setup_low_power_sleep_();
   void poll_low_power_sleep_();
@@ -193,6 +204,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   // start: true when the scan sends the product query. poll: false until the rate is found, so nothing else is
   // sent. probe_sent: a CMD01 went out. frame: false for a frame the scan took, which is not handled further.
 #ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
+  bool low_power_autobaud_searching_() const { return this->lp_autobaud_.searching(); }
   bool start_low_power_autobaud_();
   bool poll_low_power_autobaud_();
   bool set_low_power_baud_rate_(uint32_t baud);
@@ -200,6 +212,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool low_power_autobaud_frame_(uint8_t command, const uint8_t *buffer, size_t len);
   void dump_low_power_autobaud_();
 #else
+  bool low_power_autobaud_searching_() const { return false; }
   bool start_low_power_autobaud_() { return false; }
   bool poll_low_power_autobaud_() { return true; }
   void low_power_autobaud_probe_sent_() {}
@@ -269,6 +282,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   TuyaLowPowerSession lp_session_{};
   TuyaLowPowerWireTransactions lp_wire_{};
   TuyaLowPowerProductInfo lp_product_{};
+  TuyaLowPowerUartErrors lp_uart_rx_errors_{};
   CallbackManager<void()> mcu_ready_callback_{};
 #ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
   TuyaLowPowerAutoBaud lp_autobaud_{};

@@ -2,6 +2,7 @@ from esphome import automation, final_validate as fv, pins
 from esphome.automation import parent_ref
 import esphome.codegen as cg
 from esphome.components import time, uart
+from esphome.config import iter_ids
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ACTION,
@@ -73,6 +74,7 @@ DATAPOINT_TYPES = {
 
 
 CONF_TUYA_ID = "tuya_id"
+ACTION_REFRESH = "tuya.refresh"
 PROTOCOL_LOW_POWER = "low_power"
 
 # The hub's dump_config prints each child's dump
@@ -199,7 +201,19 @@ def _validate_config(value: ConfigType | AutoLoad) -> ConfigType | AutoLoad | cv
 CONFIG_SCHEMA = _validate_config
 
 
+def _validate_refresh_actions() -> None:
+    """tuya.refresh needs a hub with protocol: low_power."""
+    full_config = fv.full_config.get()
+    for tuya_id, path in iter_ids(full_config):
+        if path[-2:] != [ACTION_REFRESH, CONF_TUYA_ID]:
+            continue
+        if fv.get_declaring_config(tuya_id).get(CONF_PROTOCOL) != PROTOCOL_LOW_POWER:
+            with cv.prepend_path([cv.ROOT_CONFIG_PATH, *path]):
+                raise cv.Invalid(f"{ACTION_REFRESH} requires protocol: low_power")
+
+
 def _final_validate(config: ConfigType | AutoLoad) -> ConfigType | AutoLoad:
+    _validate_refresh_actions()
     # On ESP32 the rate is changed in place, which only the uart component's own UART can do
     if isinstance(config, AutoLoad) or not config[CONF_AUTO_BAUD] or not CORE.is_esp32:
         return config
@@ -267,3 +281,12 @@ def FILTER_SOURCE_FILES() -> list[str]:
     if isinstance(CORE.config.get(DOMAIN), AutoLoad):
         return ["tuya_uart.cpp", "tuya_uart.h"]
     return []
+
+
+# Asks a low_power MCU for its full state again
+automation.register_apply_action(
+    ACTION_REFRESH,
+    cv.Schema({cv.Required(CONF_TUYA_ID): cv.use_id(TuyaUART)}),
+    automation.ApplyCall("request_low_power_refresh()"),
+    id_key=CONF_TUYA_ID,
+)
