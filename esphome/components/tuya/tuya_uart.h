@@ -79,6 +79,8 @@ struct TuyaCommand {
 // A low_power datapoint write while it waits in the queue; a version-3 MCU gets it as CMD06
 constexpr auto LP_WRITE_CMD = static_cast<TuyaCommandType>(0x09);
 #endif
+// Size of the datapoint entry at the start of a report, 0 for one that handle_datapoints_ stops at
+size_t report_entry_size(const uint8_t *buffer, size_t len);
 
 #ifdef USE_TUYA_MCU_WATCHDOG
 namespace testing {
@@ -264,7 +266,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   ProductProbe lp_probe_pending_{ProductProbe::PRODUCT_PROBE_NONE};
   bool lp_mcu_wake_pulse_active_{false};
   bool low_power_{false};
-  uint8_t lp_write_datapoint_{0};  // Datapoint of the last write sent
+  uint8_t lp_write_datapoint_{0};  // Datapoint of the last write sent, until the MCU reports it
   uint8_t lp_network_status_{0xFF};
   int8_t lp_wake_input_{-1};  // wk in the host's pin numbering
   TuyaLowPowerHost *lp_host_{nullptr};
