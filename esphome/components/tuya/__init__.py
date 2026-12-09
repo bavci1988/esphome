@@ -1,4 +1,4 @@
-from esphome import automation, pins
+from esphome import automation, final_validate as fv, pins
 from esphome.automation import parent_ref
 import esphome.codegen as cg
 from esphome.components import time, uart
@@ -6,9 +6,11 @@ import esphome.config_validation as cv
 from esphome.const import (
     CONF_ACTION,
     CONF_HEARTBEAT,
+    CONF_ID,
     CONF_PROTOCOL,
     CONF_SENSOR_DATAPOINT,
     CONF_TIME_ID,
+    CONF_UART_ID,
 )
 from esphome.core import CORE, AutoLoad, CoroPriority, coroutine_with_priority
 from esphome.cpp_generator import MockObj
@@ -34,6 +36,7 @@ CONF_DATAPOINT_TYPE = "datapoint_type"
 CONF_STATUS_PIN = "status_pin"
 CONF_FORCE_TIME_SYNC = "force_time_sync"
 CONF_MCU_WAKE_PIN = "mcu_wake_pin"
+CONF_AUTO_BAUD = "auto_baud"
 CONF_MCU_WATCHDOG = "mcu_watchdog"
 CONF_MISSED_HEARTBEATS = "missed_heartbeats"
 CONF_DATAPOINT_ACK = "datapoint_ack"
@@ -107,6 +110,17 @@ def _validate_time_options(config: ConfigType) -> ConfigType:
     for key in (CONF_MCU_WAKE_PIN, CONF_ON_MCU_READY):
         if key in config and config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
             raise cv.Invalid(f"{key} requires protocol: low_power", path=[key])
+    if config[CONF_AUTO_BAUD]:
+        if config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
+            raise cv.Invalid(
+                f"{CONF_AUTO_BAUD} requires protocol: low_power", path=[CONF_AUTO_BAUD]
+            )
+        # Changing the rate at run time needs UARTComponent::load_settings()
+        if not (CORE.is_esp8266 or CORE.is_esp32):
+            raise cv.Invalid(
+                f"{CONF_AUTO_BAUD} is only supported on ESP8266 and ESP32",
+                path=[CONF_AUTO_BAUD],
+            )
     return config
 
 
@@ -156,6 +170,7 @@ UART_SCHEMA = cv.All(
             cv.Optional(CONF_PROTOCOL, default="standard"): cv.one_of(
                 "standard", PROTOCOL_LOW_POWER, lower=True
             ),
+            cv.Optional(CONF_AUTO_BAUD, default=False): cv.boolean,
             cv.Optional(CONF_MCU_WAKE_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_ON_MCU_READY): automation.validate_automation({}),
             cv.Optional(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
@@ -184,6 +199,22 @@ def _validate_config(value: ConfigType | AutoLoad) -> ConfigType | AutoLoad | cv
 CONFIG_SCHEMA = _validate_config
 
 
+def _final_validate(config: ConfigType | AutoLoad) -> ConfigType | AutoLoad:
+    # On ESP32 the rate is changed in place, which only the uart component's own UART can do
+    if isinstance(config, AutoLoad) or not config[CONF_AUTO_BAUD] or not CORE.is_esp32:
+        return config
+    bus = fv.get_declaring_config(config[CONF_UART_ID])
+    if not bus[CONF_ID].type.inherits_from(uart.IDFUARTComponent):
+        raise cv.Invalid(
+            f"{CONF_AUTO_BAUD} needs a UART of the uart component on ESP32",
+            path=[CONF_AUTO_BAUD],
+        )
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
+
+
 async def setup_tuya(var: MockObj, config: ConfigType) -> None:
     """Apply the base-class options; called from a transport's to_code()."""
     for dp in config.get(CONF_IGNORE_MCU_UPDATE_ON_DATAPOINTS, []):
@@ -209,6 +240,9 @@ async def to_code(config: ConfigType | AutoLoad) -> None:
         cg.add_define("USE_TUYA_LOW_POWER")
         cg.add(var.set_low_power())
         await cg.add_pin(var.set_mcu_wake_pin, config.get(CONF_MCU_WAKE_PIN))
+        if config[CONF_AUTO_BAUD]:
+            cg.add_define("USE_TUYA_LOW_POWER_AUTO_BAUD")
+            cg.add(var.enable_auto_baud())
     if (time_id := config.get(CONF_TIME_ID)) is not None:
         await cg.add_variable(var.set_time_id, time_id)
         if config[CONF_FORCE_TIME_SYNC]:

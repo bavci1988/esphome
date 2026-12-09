@@ -7,8 +7,9 @@ def override_manifest(manifest: ComponentManifestOverride) -> None:
     async def to_code_testing(config: ConfigType) -> None:
         # The gamma LUT API is behind this define; the tuya light tests set their own tables
         cg.add_define("USE_LIGHT_GAMMA_LUT")
-        # The frame tests drive TuyaUART with the low_power protocol compiled in
+        # The frame tests drive TuyaUART with the low_power protocol and auto_baud compiled in
         cg.add_define("USE_TUYA_LOW_POWER")
+        cg.add_define("USE_TUYA_LOW_POWER_AUTO_BAUD")
         # The dimmer tests set brightness, which an on/off only build leaves out
         cg.add_define("USE_LIGHT_BRIGHTNESS")
         # the host tests cover the watchdog, which the config of a device compiles in

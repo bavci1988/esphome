@@ -1,6 +1,9 @@
-// The frame tests need the low_power protocol, also in clang-tidy builds whose defines.h leaves it out
+// The frame tests need the low_power protocol and auto_baud, also in clang-tidy builds whose defines.h leaves them out
 #ifndef USE_TUYA_LOW_POWER
 #define USE_TUYA_LOW_POWER
+#endif
+#ifndef USE_TUYA_LOW_POWER_AUTO_BAUD
+#define USE_TUYA_LOW_POWER_AUTO_BAUD
 #endif
 
 #include <gmock/gmock.h>
@@ -61,7 +64,19 @@ class MockUART : public uart::UARTComponent {
     this->rx.erase(this->rx.begin(), this->rx.begin() + len);
     return true;
   }
-  size_t available() override { return this->rx.size(); }
+  // Bytes that arrive after the read of a loop pass: available() counts them from its next call on
+  std::vector<uint8_t> late;
+  int late_skip{0};  // available() calls that come before the read and leave the late bytes out
+  size_t available() override {
+    const size_t count = this->rx.size();
+    if (this->late_skip > 0) {
+      --this->late_skip;
+      return count;
+    }
+    this->rx.insert(this->rx.end(), this->late.begin(), this->late.end());
+    this->late.clear();
+    return count;
+  }
   bool peek_byte(uint8_t *data) override {
     if (this->rx.empty())
       return false;
@@ -258,6 +273,50 @@ class TuyaLowPowerSleep : public TuyaLowPowerFrames {
   }
 
   FakeHost host_;
+};
+
+// With auto_baud; the UART is configured for 9600 baud. The host has no load_settings(), so only the rate is set.
+class TuyaLowPowerAutoBaudFrames : public TuyaLowPowerFrames {
+ protected:
+  void SetUp() override {
+    this->uart_.set_baud_rate(9600);
+    this->tuya_.enable_auto_baud();
+    TuyaLowPowerFrames::SetUp();
+  }
+
+  // One probe goes out at this loop time, at the given rate
+  void expect_probe_(uint32_t now, uint32_t baud) {
+    this->step_(now);
+    auto sent = this->uart_.sent();
+    ASSERT_EQ(sent.size(), 1u);
+    EXPECT_EQ(sent[0].command, 0x01);
+    EXPECT_EQ(this->uart_.get_baud_rate(), baud);
+  }
+};
+
+class TuyaLowPowerAutoBaudWakeFrames : public TuyaLowPowerAutoBaudFrames {
+ protected:
+  void SetUp() override {
+    this->tuya_.set_mcu_wake_pin(&this->wake_pin_);
+    TuyaLowPowerAutoBaudFrames::SetUp();
+  }
+
+  // Steps 10 ms of loop time at a time until the probe goes out after its wake pulse; returns that loop time
+  uint32_t probe_after_pulse_(uint32_t now, uint32_t baud) {
+    this->step_(now);
+    EXPECT_TRUE(this->wake_pin_.level);
+    EXPECT_EQ(this->uart_.get_baud_rate(), baud);
+    for (int i = 0; i < 20 && this->uart_.tx.empty(); ++i) {
+      now += 10;
+      this->step_(now);
+    }
+    auto sent = this->uart_.sent();
+    EXPECT_EQ(sent.size(), 1u);
+    EXPECT_FALSE(this->wake_pin_.level);
+    return now;
+  }
+
+  FakePin wake_pin_;
 };
 
 // The module with a wake line: commands to a silent MCU wait for a wake pulse (50 ms) that runs in real time.
@@ -1060,6 +1119,131 @@ TEST_F(TuyaLowPowerWakeFrames, ReportsAnsweringAWakePulseKeepTheStatusPolls) {
   const auto sent = this->uart_.sent();
   ASSERT_EQ(sent.size(), 1u);
   EXPECT_EQ(sent[0].command, 0x08);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, ProductInfoLocksTheRate) {
+  // setup() sends nothing; the scan probes at the configured rate first, then at the other one
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->expect_probe_(10, 9600);
+  this->step_(509);
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->expect_probe_(510, 115200);
+
+  // The product info locks 115200 and the version-3 handshake goes on at that rate
+  this->receive_(600, {0x03, 0x01, bytes(R"({"p":"abcdefgh","v":"1.0.0"})")});
+  this->step_(610);
+  auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x02);
+  this->step_(1500);
+  EXPECT_TRUE(this->uart_.sent().empty());
+  EXPECT_EQ(this->uart_.get_baud_rate(), 115200u);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, RejectedProductInfoKeepsScanning) {
+  this->expect_probe_(10, 9600);
+  // The product parser rejects it: no lock and no product retry, the query goes out again at this rate
+  this->receive_(100, {0x00, 0x01, bytes("{}")});
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->expect_probe_(200, 9600);
+  this->receive_(300, {0x00, 0x01, bytes(R"({"p":"abcdefgh","v":"1.0.0"})")});
+  this->step_(310);
+  auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x02);
+  EXPECT_EQ(this->uart_.get_baud_rate(), 9600u);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, AnswerReadAtTheTimeoutLocks) {
+  this->expect_probe_(10, 9600);
+  // Read in the pass in which the timeout ends, before the scan is polled: 9600 is kept
+  this->receive_(510, {0x03, 0x01, bytes(R"({"p":"abcdefgh","v":"1.0.0"})")});
+  auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x02);
+  EXPECT_EQ(this->uart_.get_baud_rate(), 9600u);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, OldRateBytesAreDiscarded) {
+  this->expect_probe_(10, 9600);
+  // An answer at 9600 arrives after the read of the pass that changes the rate
+  this->uart_.late = encode({0x00, 0x01, bytes(R"({"p":"abcdefgh","v":"1.0.0"})")});
+  this->uart_.late_skip = 1;  // The loop first checks for a byte that ends a sleep handshake
+  this->expect_probe_(510, 115200);
+  EXPECT_TRUE(this->uart_.rx.empty());
+  // It does not lock 115200: the scan goes back to 9600
+  this->step_(520);
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->expect_probe_(1010, 9600);
+}
+
+TEST_F(TuyaLowPowerAutoBaudWakeFrames, ProbeTimeoutStartsAfterTheWakePulse) {
+  const uint32_t sent_at = this->probe_after_pulse_(10, 9600);
+  EXPECT_GT(sent_at, 10u);
+  this->step_(sent_at + TuyaLowPowerAutoBaud::PROBE_TIMEOUT_MS - 1);
+  EXPECT_FALSE(this->wake_pin_.level);
+  EXPECT_EQ(this->uart_.get_baud_rate(), 9600u);
+  this->probe_after_pulse_(sent_at + TuyaLowPowerAutoBaud::PROBE_TIMEOUT_MS, 115200);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, OtherFrameKeepsTheRate) {
+  this->expect_probe_(10, 9600);
+  // A report shows the rate is right; it is not handled, so it gets no ACK
+  this->receive_(100, {0x00, 0x05, {0x01, 0x01, 0x00, 0x01, 0x01}});
+  EXPECT_TRUE(this->uart_.sent().empty());
+  // Once the MCU has been quiet for 100 ms the product query goes out again at the same rate
+  this->step_(199);
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->expect_probe_(200, 9600);
+  // A silent MCU after that: the scan goes on at the other rate
+  this->expect_probe_(700, 115200);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, SilentMcuSlowsTheScanAndWarnsOnce) {
+  this->expect_probe_(10, 9600);
+  // The module's own probe looped back from TX to RX does not keep the rate
+  this->receive_(20, {0x00, 0x01, {}});
+  uint32_t now = 510;
+  uint32_t baud = 115200;
+  for (uint32_t i = 1; i < TuyaLowPowerAutoBaud::FAST_PROBE_ATTEMPTS; ++i) {
+    this->expect_probe_(now, baud);
+    baud = baud == 9600 ? 115200 : 9600;
+    now += TuyaLowPowerAutoBaud::PROBE_TIMEOUT_MS;
+  }
+  EXPECT_FALSE(this->tuya_.status_has_warning());
+  this->expect_probe_(now, baud);
+  EXPECT_TRUE(this->tuya_.status_has_warning());
+  // From now on a probe every 2 s, at the same rate
+  this->step_(now + TuyaLowPowerAutoBaud::SLOW_PROBE_TIMEOUT_MS - 1);
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->expect_probe_(now + TuyaLowPowerAutoBaud::SLOW_PROBE_TIMEOUT_MS, baud);
+}
+
+TEST_F(TuyaLowPowerAutoBaudFrames, WritesWaitForTheRate) {
+  this->tuya_.set_boolean_datapoint_value(1, true);
+  // Only probes go out while the rate is not known
+  uint32_t baud = 9600;
+  for (uint32_t now = 10; now <= 2010; now += 500) {
+    this->expect_probe_(now, baud);
+    baud = baud == 9600 ? 115200 : 9600;
+  }
+
+  // The rate is found; the write goes out once the MCU's state is known
+  this->receive_(2100, {0x00, 0x01, bytes(R"({"p":"abcdefgh","v":"1.0.0"})")});
+  this->step_(2110);
+  auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x02);
+  this->receive_(2200, {0x00, 0x02, {}});
+  this->receive_(2300, {0x00, 0x05, {0x01, 0x01, 0x00, 0x01, 0x00}});
+  EXPECT_EQ(this->uart_.sent().size(), 1u);  // its ACK
+  this->step_(2800);
+  this->step_(2810);
+  EXPECT_EQ(this->ready_count_, 1);
+  sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x09);
+  EXPECT_EQ(sent[0].payload, (std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x01}));
 }
 
 }  // namespace esphome::tuya::testing
