@@ -118,9 +118,9 @@ def _validate_time_options(config: ConfigType) -> ConfigType:
                 f"{CONF_AUTO_BAUD} requires protocol: low_power", path=[CONF_AUTO_BAUD]
             )
         # Changing the rate at run time needs UARTComponent::load_settings()
-        if not (CORE.is_esp8266 or CORE.is_esp32):
+        if not (CORE.is_esp8266 or CORE.is_esp32 or CORE.is_libretiny):
             raise cv.Invalid(
-                f"{CONF_AUTO_BAUD} is only supported on ESP8266 and ESP32",
+                f"{CONF_AUTO_BAUD} is only supported on ESP8266, ESP32 and LibreTiny",
                 path=[CONF_AUTO_BAUD],
             )
     return config
@@ -214,13 +214,19 @@ def _validate_refresh_actions() -> None:
 
 def _final_validate(config: ConfigType | AutoLoad) -> ConfigType | AutoLoad:
     _validate_refresh_actions()
-    # On ESP32 the rate is changed in place, which only the uart component's own UART can do
-    if isinstance(config, AutoLoad) or not config[CONF_AUTO_BAUD] or not CORE.is_esp32:
+    # On ESP32 and LibreTiny the rate is changed by the uart component's own UART class
+    if isinstance(config, AutoLoad) or not config[CONF_AUTO_BAUD]:
+        return config
+    if CORE.is_esp32:
+        uart_class = uart.IDFUARTComponent
+    elif CORE.is_libretiny:
+        uart_class = uart.LibreTinyUARTComponent
+    else:
         return config
     bus = fv.get_declaring_config(config[CONF_UART_ID])
-    if not bus[CONF_ID].type.inherits_from(uart.IDFUARTComponent):
+    if not bus[CONF_ID].type.inherits_from(uart_class):
         raise cv.Invalid(
-            f"{CONF_AUTO_BAUD} needs a UART of the uart component on ESP32",
+            f"{CONF_AUTO_BAUD} needs a UART of the uart component on this platform",
             path=[CONF_AUTO_BAUD],
         )
     return config

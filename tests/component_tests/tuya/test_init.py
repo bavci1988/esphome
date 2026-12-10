@@ -130,7 +130,6 @@ def test_auto_baud_off_by_default(set_core_config: SetCoreConfigCallable) -> Non
     "platform_framework",
     [
         PlatformFramework.RP2040_ARDUINO,
-        PlatformFramework.BK72XX_ARDUINO,
         PlatformFramework.HOST_NATIVE,
     ],
 )
@@ -144,22 +143,31 @@ def test_auto_baud_rejected_without_load_settings(
 
 
 @pytest.mark.parametrize(
-    ("bus_type", "accepted"),
-    [(uart.IDFUARTComponent, True), (uart.VirtualUARTComponent, False)],
+    ("platform_framework", "bus_type", "accepted"),
+    [
+        (PlatformFramework.ESP32_IDF, uart.IDFUARTComponent, True),
+        (PlatformFramework.ESP32_IDF, uart.VirtualUARTComponent, False),
+        (PlatformFramework.BK72XX_ARDUINO, uart.LibreTinyUARTComponent, True),
+        (PlatformFramework.BK72XX_ARDUINO, uart.VirtualUARTComponent, False),
+    ],
 )
-def test_auto_baud_on_esp32_needs_the_uart_component(
-    set_core_config: SetCoreConfigCallable, bus_type: MockObjClass, accepted: bool
+def test_auto_baud_needs_the_uart_component(
+    set_core_config: SetCoreConfigCallable,
+    platform_framework: PlatformFramework,
+    bus_type: MockObjClass,
+    accepted: bool,
 ) -> None:
-    # The rate is changed in place, which only the uart component's own UART can do
+    # The rate is changed by the uart component's own UART class
     bus_id = ID("bus", is_declaration=True, type=bus_type)
     full = Config()
     full["uart"] = [{CONF_ID: bus_id}]
     full.declare_ids.append((bus_id, ["uart", 0, CONF_ID]))
-    set_core_config(
-        PlatformFramework.ESP32_IDF,
-        platform_data={KEY_BOARD: "esp32dev", KEY_VARIANT: VARIANT_ESP32},
-        full_config=full,
+    platform_data = (
+        {KEY_BOARD: "esp32dev", KEY_VARIANT: VARIANT_ESP32}
+        if platform_framework == PlatformFramework.ESP32_IDF
+        else {}
     )
+    set_core_config(platform_framework, platform_data=platform_data, full_config=full)
     config = {"protocol": "low_power", "auto_baud": True, CONF_UART_ID: ID("bus")}
     if accepted:
         assert FINAL_VALIDATE_SCHEMA(config) is config
