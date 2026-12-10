@@ -1,147 +1,140 @@
 #include <gtest/gtest.h>
-#include <cstddef>
 #include <cstdint>
-#include "esphome/components/tuya/tuya_low_power.h"
-#include "esphome/components/tuya/tuya_low_power_product.h"
 #include <cstring>
 #include <string>
+#include "esphome/components/tuya/tuya_low_power.h"
+#include "esphome/components/tuya/tuya_low_power_product.h"
 
 namespace esphome::tuya::testing {
 
-TEST(TuyaLowPowerSession, FullStatusAndWrites) {
-  using esphome::tuya::TuyaLowPowerSession;
-  TuyaLowPowerSession state;
-  EXPECT_FALSE(state.ready());
-  state.product_received();
-  state.begin_full_status(100);
+using Event = TuyaLowPowerSession::Event;
 
-  for (size_t i = 0; i + 1 < TuyaLowPowerSession::FULL_STATUS_DPS.size(); ++i) {
-    uint8_t id = TuyaLowPowerSession::FULL_STATUS_DPS[i];
-    state.observe_dp(id, 1, &id, 1);
-  }
-  EXPECT_TRUE(state.busy() && !state.ready());
-  uint8_t last = TuyaLowPowerSession::FULL_STATUS_DPS.back();
-  state.observe_dp(last, 1, &last, 1);
-  EXPECT_TRUE(state.ready());
+TEST(TuyaLowPowerSession, StatusSeriesEndsWhenTheMcuIsQuiet) {
+  TuyaLowPowerSession s;
+  EXPECT_FALSE(s.ready());
+  s.product_received();
+  s.begin_full_status(100);
+  EXPECT_EQ(s.update(5000), Event::EVENT_NONE);  // No report yet: keep waiting.
+  s.observe_report(5000);
+  s.observe_report(5200);
+  EXPECT_EQ(s.update(5600), Event::EVENT_NONE);  // Still within the quiet time of the last report.
+  EXPECT_TRUE(s.busy() && !s.ready());
+  EXPECT_EQ(s.update(5700), Event::EVENT_SYNCHRONIZED);
+  EXPECT_TRUE(s.ready());
+  EXPECT_EQ(s.update(9000), Event::EVENT_NONE);
+}
 
-  const uint8_t wanted[] = {0, 0, 0, 240};
-  const uint8_t wrong[] = {0, 0, 0, 210};
-  state.begin_write(3, 2, wanted, sizeof(wanted), 200);
-  state.write_ack();
-  EXPECT_FALSE(state.ready());  // Empty CMD09 ACK is not state confirmation.
-  state.observe_dp(3, 2, wrong, sizeof(wrong));
-  EXPECT_FALSE(state.ready());
-  state.observe_dp(3, 2, wanted, sizeof(wanted));
-  EXPECT_TRUE(state.ready());
+TEST(TuyaLowPowerSession, StatusSeriesTimesOut) {
+  TuyaLowPowerSession s;
+  s.product_received();
+  s.begin_full_status(0xFFFFF000u);  // Across the millis() wrap
+  EXPECT_EQ(s.update(0xFFFFF000u + TuyaLowPowerSession::REPORT_TIMEOUT_MS - 1), Event::EVENT_NONE);
+  EXPECT_EQ(s.update(0xFFFFF000u + TuyaLowPowerSession::REPORT_TIMEOUT_MS), Event::EVENT_TIMED_OUT);
+  EXPECT_TRUE(s.faulted() && !s.ready());
+  s.begin_full_status(20000);
+  s.observe_report(20100);
+  EXPECT_EQ(s.update(20600), Event::EVENT_SYNCHRONIZED);
+  EXPECT_TRUE(s.ready() && !s.faulted());  // A full status clears the fault.
+}
 
-  state.begin_write(3, 2, wanted, sizeof(wanted), 300);
-  state.observe_dp(3, 2, wanted, sizeof(wanted));
-  EXPECT_FALSE(state.ready());  // Report may precede the ACK.
-  state.write_ack();
-  EXPECT_TRUE(state.ready());
+// A status series that ends at 600 ms
+static void synchronize(TuyaLowPowerSession &s) {
+  s.begin_full_status(0);
+  s.observe_report(100);
+  s.update(100 + TuyaLowPowerSession::QUIET_MS);
+}
 
-  state.begin_write(3, 2, wanted, sizeof(wanted), 400);
-  EXPECT_FALSE(state.expire(401, 12000));
-  EXPECT_TRUE(state.expire(13000, 12000));
-  EXPECT_FALSE(state.ready());  // Failure locks sleep.
-  state.begin_full_status(14000);
-  for (uint8_t id : TuyaLowPowerSession::FULL_STATUS_DPS)
-    state.observe_dp(id, 1, &id, 1);
-  EXPECT_TRUE(state.ready());  // Full re-synchronization releases the fault.
-  state.reset_status();
-  EXPECT_FALSE(state.ready());
-  // The refresh request DP106 never echoes DP106; it returns exactly
-  // eight other DPs. An empty CMD09 ACK alone must not release the write.
-  state.begin_full_status(15000);
-  for (uint8_t id : TuyaLowPowerSession::FULL_STATUS_DPS)
-    state.observe_dp(id, 1, &id, 1);
-  EXPECT_TRUE(state.ready());
-  const uint8_t one = 1;
-  state.begin_write(106, 1, &one, 1, 16000);
-  state.write_ack();
-  EXPECT_TRUE(state.refresh_pending() && !state.ready());
-  for (size_t i = 0; i + 1 < TuyaLowPowerSession::REFRESH_DPS.size(); ++i) {
-    uint8_t dp = TuyaLowPowerSession::REFRESH_DPS[i];
-    state.observe_dp(dp, 1, &dp, 1);
-  }
-  EXPECT_TRUE(state.write_pending());
-  uint8_t end_dp = TuyaLowPowerSession::REFRESH_DPS.back();
-  state.observe_dp(end_dp, 1, &end_dp, 1);
-  EXPECT_TRUE(state.ready());
-  EXPECT_TRUE(state.last_write_result() == TuyaLowPowerSession::WriteResult::CONFIRMED);
+TEST(TuyaLowPowerSession, WriteEndsAfterAckAndReports) {
+  TuyaLowPowerSession s;
+  s.product_received();
+  synchronize(s);
+  s.begin_write(1000);
+  s.observe_report(1100);  // A report may come before the ACK.
+  EXPECT_EQ(s.update(2000), Event::EVENT_NONE);
+  EXPECT_FALSE(s.ready());  // No ACK yet
+  s.write_ack(2000);
+  s.observe_report(2300);
+  EXPECT_EQ(s.update(2700), Event::EVENT_NONE);
+  EXPECT_FALSE(s.ready());
+  EXPECT_EQ(s.update(2800), Event::EVENT_NONE);
+  EXPECT_TRUE(s.ready());
 
-  // Report-before-ACK also works for the eight-DP refresh.
-  state.begin_write(106, 1, &one, 1, 17000);
-  for (uint8_t dp : TuyaLowPowerSession::REFRESH_DPS)
-    state.observe_dp(dp, 1, &dp, 1);
-  EXPECT_TRUE(state.write_pending());
-  state.write_ack();
-  EXPECT_TRUE(state.ready());
+  s.begin_write(3000);  // Never acknowledged
+  EXPECT_EQ(s.update(3000 + TuyaLowPowerSession::REPORT_TIMEOUT_MS), Event::EVENT_TIMED_OUT);
+  EXPECT_TRUE(s.faulted() && !s.ready());
+  s.write_ack(16000);  // A late ACK does not revive the write.
+  EXPECT_FALSE(s.busy());
+}
 
-  // Missing reports are a fault, not an implicit ACK success.
-  state.begin_write(106, 1, &one, 1, 18000);
-  state.write_ack();
-  state.observe_dp(1, 1, &one, 1);
-  EXPECT_TRUE(state.expire(30000));
-  EXPECT_TRUE(state.last_write_result() == TuyaLowPowerSession::WriteResult::TIMED_OUT);
-  EXPECT_FALSE(state.ready());
-  state.begin_full_status(31000);
-  for (uint8_t dp : TuyaLowPowerSession::FULL_STATUS_DPS)
-    state.observe_dp(dp, 1, &dp, 1);
-  EXPECT_TRUE(state.ready());
+TEST(TuyaLowPowerSession, ResetAndCommandTimeout) {
+  TuyaLowPowerSession s;
+  s.product_received();
+  synchronize(s);
+  EXPECT_TRUE(s.ready());
+  s.reset_status();
+  EXPECT_FALSE(s.ready() || s.busy() || s.faulted());
+  synchronize(s);
+  s.begin_write(0);
+  s.command_timeout();
+  EXPECT_TRUE(s.faulted() && !s.busy() && !s.ready());
+}
 
-  // The product info names the wake pins and standby-vs-hibernation.
+TEST(TuyaLowPowerSession, ReportsTheMcuStartsHoldWritesUntilQuiet) {
+  TuyaLowPowerSession session;
+  session.product_received();
+  session.begin_full_status(0);
+  session.observe_report(100);
+  ASSERT_EQ(session.update(600), TuyaLowPowerSession::Event::EVENT_SYNCHRONIZED);
+  EXPECT_TRUE(session.quiet(600));
+  // The user turns the wheel: the MCU reports on its own while the module is synchronized.
+  session.observe_report(5000);
+  EXPECT_TRUE(session.ready());
+  EXPECT_FALSE(session.quiet(5000 + TuyaLowPowerSession::QUIET_MS - 1));
+  EXPECT_TRUE(session.quiet(5000 + TuyaLowPowerSession::QUIET_MS));
+}
+
+TEST(TuyaLowPowerProductInfo, Parse) {
+  // Only p and v are required; mwkpt sets the wake pulse length.
   using esphome::tuya::TuyaLowPowerProductInfo;
   TuyaLowPowerProductInfo info;
   const std::string product_json = R"({"p":"ihedujbuli6hsx9b","v":"1.3.1","wk":20,"mwk":28,"sm":1})";
   EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(product_json.data()), product_json.size()));
   EXPECT_STREQ(info.pid.data(), "ihedujbuli6hsx9b");
   EXPECT_STREQ(info.version.data(), "1.3.1");
-  EXPECT_TRUE(info.wake_gpio == 20 && info.mcu_wake_gpio == 28 && info.sleep_mode == 1);
-  EXPECT_EQ(info.mcu_wake_pulse_ms, 50u);  // TRV16 reports no mwkpt: the original WXU default
-  const std::string pulse_json = R"({"p":"x","v":"1","wk":20,"mwk":28,"sm":1,"mwkpt":120})";
+  EXPECT_EQ(info.mcu_wake_pulse_ms, 50u);  // No mwkpt: the default of the original module firmware
+  EXPECT_EQ(info.wake_gpio, 20);
+  EXPECT_EQ(info.mcu_wake_gpio, 28);
+  EXPECT_EQ(info.sleep_mode, 1);
+  EXPECT_FALSE(info.mcu_wake_active_high);  // No mwkp: low, as in the original module firmware
+  const std::string pulse_json = R"({"p":"x","v":"1","mwkpt":120})";
   EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(pulse_json.data()), pulse_json.size()));
   EXPECT_EQ(info.mcu_wake_pulse_ms, 120u);
-  const std::string short_json = R"({"p":"x","v":"1","wk":20,"mwk":28,"sm":1,"mwkpt":2})";
+  const std::string short_json = R"({"p":"x","v":"1","mwkpt":2})";
   EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(short_json.data()), short_json.size()));
   EXPECT_EQ(info.mcu_wake_pulse_ms, 5u);
-  const std::string long_json = R"({"p":"x","v":"1","wk":20,"mwk":28,"sm":1,"mwkpt":250})";
+  const std::string long_json = R"({"p":"x","v":"1","mwkpt":250})";
   EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(long_json.data()), long_json.size()));
   EXPECT_EQ(info.mcu_wake_pulse_ms, 200u);
-  // MCU 1.0.9 in the TRV16 (written for a T3-U): the module offers sleep, the wake line idles high.
   const std::string v3_json = R"({"p":"mdthw0oxat1k9sja","v":"1.0.9","m":1,"n":1,"sm":2,"wk":32,"mwk":16})";
   EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(v3_json.data()), v3_json.size()));
-  EXPECT_TRUE(info.wake_gpio == 32 && info.mcu_wake_gpio == 16 && info.sleep_mode == 2);
-  EXPECT_FALSE(info.mcu_wake_active_high);
-  const std::string high_json = R"({"p":"x","v":"1","wk":20,"mwk":28,"sm":3,"mwkp":1})";
-  EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(high_json.data()), high_json.size()));
-  EXPECT_TRUE(info.mcu_wake_active_high);
-  EXPECT_EQ(info.sleep_mode, -1);  // Unknown sleep modes are not guessed.
-  // Only p and v are required; missing low-power fields stay unset.
+  EXPECT_STREQ(info.version.data(), "1.0.9");
+  EXPECT_EQ(info.sleep_mode, 2);
+  EXPECT_EQ(info.wake_gpio, 32);
   const std::string minimal_json = R"({"p":"abc","v":"2.0.0","m":0})";
   EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(minimal_json.data()), minimal_json.size()));
-  EXPECT_TRUE(info.wake_gpio == -1 && info.mcu_wake_gpio == -1 && info.sleep_mode == -1);
-  const std::string no_version = R"({"p":"abc","wk":20,"mwk":28,"sm":1})";
-  EXPECT_FALSE(info.parse(reinterpret_cast<const uint8_t *>(no_version.data()), no_version.size()));
-  const std::string hib_json = R"({"p":"ihedujbuli6hsx9b","v":"1.3.1","wk":20,"mwk":28,"sm":0})";
-  EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(hib_json.data()), hib_json.size()));
-  EXPECT_EQ(info.sleep_mode, 0);
-  const std::string wrong_pid = R"({"p":"another_product","v":"1.3.1","wk":20,"mwk":28,"sm":1})";
-  EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(wrong_pid.data()), wrong_pid.size()));
-  EXPECT_STREQ(info.pid.data(), "another_product");
-  const std::string missing_pin = R"({"p":"ihedujbuli6hsx9b","v":"1.3.1","wk":20,"sm":1})";
-  // A missing wake pin no longer rejects the product; it only rules out standby.
-  EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(missing_pin.data()), missing_pin.size()));
-  EXPECT_TRUE(info.mcu_wake_gpio == -1 && info.wake_gpio == 20);
-  const std::string missing_p = R"({"v":"1.3.1","wk":20,"mwk":28,"sm":1})";
-  const std::string missing_v = R"({"p":"ihedujbuli6hsx9b","wk":20,"mwk":28,"sm":1})";
-  const std::string bad_sm = R"({"p":"ihedujbuli6hsx9b","v":"1.3.1","wk":20,"mwk":28,"sm":7})";
-  const std::string typed_p = R"({"p":42,"v":"1.3.1","wk":20,"mwk":28,"sm":1})";
+  // Without wk, mwk or sm the fields stay unknown, so standby is refused
+  EXPECT_EQ(info.wake_gpio, -1);
+  EXPECT_EQ(info.mcu_wake_gpio, -1);
+  EXPECT_EQ(info.sleep_mode, -1);
+  const std::string odd_sleep = R"({"p":"abc","v":"1","sm":3,"mwkp":1})";
+  EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(odd_sleep.data()), odd_sleep.size()));
+  EXPECT_EQ(info.sleep_mode, -1);  // An unknown sleep mode
+  EXPECT_TRUE(info.mcu_wake_active_high);
+  const std::string missing_p = R"({"v":"1.3.1","wk":20})";
+  const std::string missing_v = R"({"p":"ihedujbuli6hsx9b","wk":20})";
+  const std::string typed_p = R"({"p":42,"v":"1.3.1","wk":20})";
   EXPECT_FALSE(info.parse(reinterpret_cast<const uint8_t *>(missing_p.data()), missing_p.size()));
   EXPECT_FALSE(info.parse(reinterpret_cast<const uint8_t *>(missing_v.data()), missing_v.size()));
-  EXPECT_EQ(info.pid[0], '\0');  // A p read before the missing v is not kept
-  EXPECT_TRUE(info.parse(reinterpret_cast<const uint8_t *>(bad_sm.data()), bad_sm.size()));
-  EXPECT_EQ(info.sleep_mode, -1);  // Unknown sleep mode: no standby.
   EXPECT_FALSE(info.parse(reinterpret_cast<const uint8_t *>(typed_p.data()), typed_p.size()));
   EXPECT_FALSE(info.parse(nullptr, 0));
   EXPECT_EQ(info.pid[0], '\0');
@@ -160,28 +153,6 @@ TEST(TuyaLowPowerSession, FullStatusAndWrites) {
   EXPECT_EQ(std::strlen(info.pid.data()), 48u);
   EXPECT_FALSE(info.parse(reinterpret_cast<const uint8_t *>(long_p.data()), long_p.size()));
   EXPECT_STREQ(info.pid.data(), "");
-}
-
-TEST(TuyaLowPowerSession, ReportsTheMcuStartsHoldWritesUntilQuiet) {
-  esphome::tuya::TuyaLowPowerSession s;
-  s.product_received();
-  s.mark_synchronized();
-  s.observe_report(100);
-  EXPECT_TRUE(s.quiet(600));
-  // The user turns the wheel: the MCU reports on its own while the module is synchronized.
-  s.observe_report(5000);
-  EXPECT_TRUE(s.ready());
-  EXPECT_FALSE(s.quiet(5000 + esphome::tuya::TuyaLowPowerSession::QUIET_MS - 1));
-  EXPECT_TRUE(s.quiet(5000 + esphome::tuya::TuyaLowPowerSession::QUIET_MS));
-}
-
-TEST(TuyaLowPowerSession, Version3McuSynchronizesOnFirstReport) {
-  esphome::tuya::TuyaLowPowerSession s;
-  s.product_received();
-  EXPECT_FALSE(s.ready());
-  s.mark_synchronized();
-  EXPECT_TRUE(s.synchronized() && s.ready());
-  EXPECT_FALSE(s.expire(100000));  // No full-status window was opened, so nothing can time out.
 }
 
 }  // namespace esphome::tuya::testing

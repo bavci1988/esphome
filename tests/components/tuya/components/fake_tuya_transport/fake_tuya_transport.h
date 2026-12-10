@@ -13,7 +13,7 @@ class FakeTuyaTransport : public tuya::Tuya {
 
  protected:
   void send_datapoint_command(uint8_t datapoint_id, tuya::TuyaDatapointType datapoint_type, const uint8_t *data,
-                              size_t len, bool forced) override {}
+                              size_t len) override {}
 };
 
 }  // namespace esphome::fake_tuya_transport

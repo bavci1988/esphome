@@ -18,6 +18,7 @@
 
 namespace esphome::tuya {
 
+ESPHOME_LOG_TAG(TAG, "tuya");  // dump_config, like the lines around it
 ESPHOME_LOG_TAG(LP_TAG, "tuya.low_power");
 
 bool TuyaUART::start_low_power_autobaud_() {
@@ -102,11 +103,9 @@ bool TuyaUART::low_power_autobaud_frame_(uint8_t command, const uint8_t *buffer,
 
 void TuyaUART::dump_low_power_autobaud_() {
   if (this->lp_autobaud_.locked()) {
-    ESP_LOGCONFIG(LP_TAG, "  Auto baud: found %" PRIu32, this->lp_autobaud_.baud());
+    ESP_LOGCONFIG(TAG, "  Auto baud: found %" PRIu32, this->lp_autobaud_.baud());
   } else if (this->lp_autobaud_.searching()) {
-    ESP_LOGCONFIG(LP_TAG, "  Auto baud: searching");
-  } else {
-    ESP_LOGCONFIG(LP_TAG, "  Auto baud: off, needs a hardware UART");
+    ESP_LOGCONFIG(TAG, "  Auto baud: searching");
   }
 }
 
