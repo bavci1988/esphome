@@ -26,8 +26,8 @@ class FakeTuya : public Tuya {
   std::map<uint8_t, std::vector<uint32_t>> integer_writes;
 
  protected:
-  void send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data, size_t len,
-                              bool forced) override {
+  void send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
+                              size_t len) override {
     if (datapoint_type == TuyaDatapointType::INTEGER && len == 4)
       this->integer_writes[datapoint_id].push_back(encode_uint32(data[0], data[1], data[2], data[3]));
   }

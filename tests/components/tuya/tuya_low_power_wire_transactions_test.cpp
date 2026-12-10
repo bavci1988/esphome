@@ -38,7 +38,7 @@ TEST(TuyaLowPowerWireTransactions, QueuedTransactions) {
   EXPECT_TRUE(t.faulted() && !t.active());
   EXPECT_FALSE(t.begin(0x09, 5000));  // new write cannot consume late old ACK
   EXPECT_FALSE(t.complete(0x09, 0));
-  t.recovered();  // caller must validate MCU product AND 17-DP state separately
+  t.recovered();  // The caller asks for the full status separately.
   EXPECT_TRUE(t.begin(0x09, 6000));
   t.transport_fault();
   EXPECT_FALSE(t.begin(0x02, 7000));
@@ -53,11 +53,9 @@ TEST(TuyaLowPowerWireTransactions, QueuedTransactions) {
 }
 
 TEST(TuyaLowPowerWireTransactions, VersionThreeAnswers) {
-  using State = esphome::tuya::TuyaLowPowerWireTransactions;
-  State t;
+  TuyaLowPowerWireTransactions t;
   // A version-3 write (CMD06) is confirmed by the MCU's CMD07 report, not by a CMD06 frame.
   ASSERT_TRUE(t.begin(0x06, 0));
-  EXPECT_EQ(t.kind(), State::Kind::REPORT);
   EXPECT_FALSE(t.complete(0x06, 0));
   EXPECT_FALSE(t.complete(0x07, 3));  // too short for a datapoint
   EXPECT_TRUE(t.complete(0x07, 5));
@@ -73,14 +71,13 @@ TEST(TuyaLowPowerWireTransactions, VersionThreeAnswers) {
   EXPECT_TRUE(t.complete(0x07, 5));
   // An unanswered CMD06 or CMD08 is dropped without quarantine: a report carries its own values.
   ASSERT_TRUE(t.begin(0x06, 300));
-  EXPECT_EQ(t.command(), 0x06);
-  EXPECT_FALSE(t.abandon_report(300 + State::ACK_TIMEOUT_MS - 1));
-  EXPECT_TRUE(t.abandon_report(300 + State::ACK_TIMEOUT_MS));
+  EXPECT_FALSE(t.abandon_report(300 + TuyaLowPowerWireTransactions::ACK_TIMEOUT_MS - 1));
+  EXPECT_TRUE(t.abandon_report(300 + TuyaLowPowerWireTransactions::ACK_TIMEOUT_MS));
   EXPECT_TRUE(t.idle());
   // Other commands still fault, and only they
   ASSERT_TRUE(t.begin(0x09, 2000));
-  EXPECT_FALSE(t.abandon_report(2000 + State::ACK_TIMEOUT_MS));
-  EXPECT_TRUE(t.expire(2000 + State::ACK_TIMEOUT_MS));
+  EXPECT_FALSE(t.abandon_report(2000 + TuyaLowPowerWireTransactions::ACK_TIMEOUT_MS));
+  EXPECT_TRUE(t.expire(2000 + TuyaLowPowerWireTransactions::ACK_TIMEOUT_MS));
   EXPECT_TRUE(t.faulted());
 }
 

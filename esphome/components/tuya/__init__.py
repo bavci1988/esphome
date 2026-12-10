@@ -5,6 +5,8 @@ from esphome.components import time, uart
 from esphome.config import iter_ids
 import esphome.config_validation as cv
 from esphome.const import (
+    CONF_ACTION,
+    CONF_HEARTBEAT,
     CONF_ID,
     CONF_PROTOCOL,
     CONF_SENSOR_DATAPOINT,
@@ -34,14 +36,18 @@ CONF_ON_MCU_READY = "on_mcu_ready"
 CONF_DATAPOINT_TYPE = "datapoint_type"
 CONF_STATUS_PIN = "status_pin"
 CONF_FORCE_TIME_SYNC = "force_time_sync"
-CONF_AUTO_BAUD = "auto_baud"
 CONF_MCU_WAKE_PIN = "mcu_wake_pin"
+CONF_AUTO_BAUD = "auto_baud"
+CONF_MCU_WATCHDOG = "mcu_watchdog"
+CONF_MISSED_HEARTBEATS = "missed_heartbeats"
+CONF_DATAPOINT_ACK = "datapoint_ack"
+
+ACTION_REBOOT = "reboot"
 
 tuya_ns = cg.esphome_ns.namespace("tuya")
 TuyaDatapointType = tuya_ns.enum("TuyaDatapointType", is_class=True)
 Tuya = tuya_ns.class_("Tuya", cg.Component)
 TuyaUART = tuya_ns.class_("TuyaUART", Tuya, uart.UARTDevice)
-TuyaRefreshAction = tuya_ns.class_("TuyaRefreshAction", automation.Action)
 
 TuyaDatapoint = tuya_ns.struct("TuyaDatapoint")
 
@@ -68,6 +74,7 @@ DATAPOINT_TYPES = {
 
 
 CONF_TUYA_ID = "tuya_id"
+ACTION_REFRESH = "tuya.refresh"
 PROTOCOL_LOW_POWER = "low_power"
 
 # The hub's dump_config prints each child's dump
@@ -91,33 +98,57 @@ def _validate_time_options(config: ConfigType) -> ConfigType:
             f"{CONF_FORCE_TIME_SYNC} requires {CONF_TIME_ID}",
             path=[CONF_FORCE_TIME_SYNC],
         )
-    if config[CONF_PROTOCOL] == PROTOCOL_LOW_POWER and config[CONF_FORCE_TIME_SYNC]:
-        raise cv.Invalid(
-            "force_time_sync is unsupported for low_power; CMD06 is MCU initiated",
-            path=[CONF_FORCE_TIME_SYNC],
-        )
-    if config[CONF_PROTOCOL] == PROTOCOL_LOW_POWER and CONF_STATUS_PIN in config:
-        raise cv.Invalid(
-            "status_pin is unsupported for low_power; wake is configured separately",
-            path=[CONF_STATUS_PIN],
-        )
-    if CONF_MCU_WAKE_PIN in config and config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
-        raise cv.Invalid(
-            f"{CONF_MCU_WAKE_PIN} requires protocol: low_power",
-            path=[CONF_MCU_WAKE_PIN],
-        )
+    if config[CONF_PROTOCOL] == PROTOCOL_LOW_POWER:
+        # The MCU starts each exchange: the module asks for nothing and acknowledges reports itself
+        for key, default in (
+            (CONF_FORCE_TIME_SYNC, False),
+            (CONF_STATUS_PIN, None),
+            (CONF_HEARTBEAT, True),
+            (CONF_DATAPOINT_ACK, False),
+            (CONF_MCU_WATCHDOG, None),
+        ):
+            if config.get(key, default) != default:
+                raise cv.Invalid(f"{key} is unsupported for low_power", path=[key])
+    for key in (CONF_MCU_WAKE_PIN, CONF_ON_MCU_READY):
+        if key in config and config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
+            raise cv.Invalid(f"{key} requires protocol: low_power", path=[key])
     if config[CONF_AUTO_BAUD]:
         if config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
             raise cv.Invalid(
                 f"{CONF_AUTO_BAUD} requires protocol: low_power", path=[CONF_AUTO_BAUD]
             )
-        # Changing the rate at run time needs the UART's load_settings() or apply_settings_live()
+        # Changing the rate at run time needs UARTComponent::load_settings()
         if not (CORE.is_esp8266 or CORE.is_esp32 or CORE.is_libretiny):
             raise cv.Invalid(
                 f"{CONF_AUTO_BAUD} is only supported on ESP8266, ESP32 and LibreTiny",
                 path=[CONF_AUTO_BAUD],
             )
     return config
+
+
+def _validate_heartbeat(config: ConfigType) -> ConfigType:
+    if not config[CONF_HEARTBEAT] and CONF_MCU_WATCHDOG in config:
+        raise cv.Invalid(
+            f"{CONF_MCU_WATCHDOG} requires {CONF_HEARTBEAT}",
+            path=[CONF_MCU_WATCHDOG],
+        )
+    return config
+
+
+# each action accepts only the options it uses
+MCU_WATCHDOG_SCHEMA = cv.typed_schema(
+    {
+        ACTION_REBOOT: cv.Schema(
+            {
+                cv.Optional(CONF_MISSED_HEARTBEATS, default=6): cv.int_range(
+                    min=1, max=20
+                ),
+            }
+        ),
+    },
+    key=CONF_ACTION,
+    lower=True,
+)
 
 
 TUYA_SCHEMA = cv.Schema(
@@ -147,9 +178,13 @@ UART_SCHEMA = cv.All(
             cv.Optional(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
             cv.Optional(CONF_FORCE_TIME_SYNC, default=False): cv.boolean,
             cv.Optional(CONF_STATUS_PIN): pins.gpio_output_pin_schema,
+            cv.Optional(CONF_HEARTBEAT, default=True): cv.boolean,
+            cv.Optional(CONF_DATAPOINT_ACK, default=False): cv.boolean,
+            cv.Optional(CONF_MCU_WATCHDOG): MCU_WATCHDOG_SCHEMA,
         }
     ).extend(uart.UART_DEVICE_SCHEMA),
     _validate_time_options,
+    _validate_heartbeat,
 )
 
 
@@ -166,6 +201,40 @@ def _validate_config(value: ConfigType | AutoLoad) -> ConfigType | AutoLoad | cv
 CONFIG_SCHEMA = _validate_config
 
 
+def _validate_refresh_actions() -> None:
+    """tuya.refresh needs a hub with protocol: low_power."""
+    full_config = fv.full_config.get()
+    for tuya_id, path in iter_ids(full_config):
+        if path[-2:] != [ACTION_REFRESH, CONF_TUYA_ID]:
+            continue
+        if fv.get_declaring_config(tuya_id).get(CONF_PROTOCOL) != PROTOCOL_LOW_POWER:
+            with cv.prepend_path([cv.ROOT_CONFIG_PATH, *path]):
+                raise cv.Invalid(f"{ACTION_REFRESH} requires protocol: low_power")
+
+
+def _final_validate(config: ConfigType | AutoLoad) -> ConfigType | AutoLoad:
+    _validate_refresh_actions()
+    # On ESP32 and LibreTiny the rate is changed by the uart component's own UART class
+    if isinstance(config, AutoLoad) or not config[CONF_AUTO_BAUD]:
+        return config
+    if CORE.is_esp32:
+        uart_class = uart.IDFUARTComponent
+    elif CORE.is_libretiny:
+        uart_class = uart.LibreTinyUARTComponent
+    else:
+        return config
+    bus = fv.get_declaring_config(config[CONF_UART_ID])
+    if not bus[CONF_ID].type.inherits_from(uart_class):
+        raise cv.Invalid(
+            f"{CONF_AUTO_BAUD} needs a UART of the uart component on this platform",
+            path=[CONF_AUTO_BAUD],
+        )
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
+
+
 async def setup_tuya(var: MockObj, config: ConfigType) -> None:
     """Apply the base-class options; called from a transport's to_code()."""
     for dp in config.get(CONF_IGNORE_MCU_UPDATE_ON_DATAPOINTS, []):
@@ -178,7 +247,7 @@ async def setup_tuya(var: MockObj, config: ConfigType) -> None:
         callback = await automation.build_trigger_callback(
             [(type_, "x")], conf, params=[(TuyaDatapoint, "x")], forward=forward
         )
-        cg.add(var.register_listener(conf[CONF_SENSOR_DATAPOINT], callback))
+        cg.add(var.register_update_trigger(conf[CONF_SENSOR_DATAPOINT], callback))
 
 
 async def to_code(config: ConfigType | AutoLoad) -> None:
@@ -189,6 +258,7 @@ async def to_code(config: ConfigType | AutoLoad) -> None:
     if config[CONF_PROTOCOL] == PROTOCOL_LOW_POWER:
         # Standard Tuya builds must not carry the low-power driver code or state.
         cg.add_define("USE_TUYA_LOW_POWER")
+        cg.add(var.set_low_power())
         await cg.add_pin(var.set_mcu_wake_pin, config.get(CONF_MCU_WAKE_PIN))
         if config[CONF_AUTO_BAUD]:
             cg.add_define("USE_TUYA_LOW_POWER_AUTO_BAUD")
@@ -198,6 +268,13 @@ async def to_code(config: ConfigType | AutoLoad) -> None:
         if config[CONF_FORCE_TIME_SYNC]:
             cg.add(var.set_force_time_sync(True))
     await cg.add_pin(var.set_status_pin, config.get(CONF_STATUS_PIN))
+    if not config[CONF_HEARTBEAT]:
+        cg.add(var.set_heartbeat(False))
+    if config[CONF_DATAPOINT_ACK]:
+        cg.add(var.set_datapoint_ack(True))
+    if watchdog := config.get(CONF_MCU_WATCHDOG):
+        cg.add_define("USE_TUYA_MCU_WATCHDOG")
+        cg.add(var.set_mcu_watchdog(watchdog[CONF_MISSED_HEARTBEATS]))
     await setup_tuya(var, config)
     for conf in config.get(CONF_ON_MCU_READY, []):
         await automation.build_callback_automation(
@@ -212,51 +289,10 @@ def FILTER_SOURCE_FILES() -> list[str]:
     return []
 
 
-def _validate_refresh_actions(config: ConfigType) -> None:
-    """Reject tuya.refresh unless the referenced Tuya hub uses low_power."""
-    full_config = fv.full_config.get()
-    for tuya_id, path in iter_ids(full_config):
-        if len(path) < 2 or path[-2:] != ["tuya.refresh", CONF_TUYA_ID]:
-            continue
-        hub = fv.get_declaring_config(tuya_id, full_config)
-        if hub.get(CONF_PROTOCOL) != PROTOCOL_LOW_POWER:
-            with cv.prepend_path([cv.ROOT_CONFIG_PATH, *path]):
-                raise cv.Invalid("tuya.refresh requires protocol: low_power")
-
-
-def _validate_auto_baud_uart(config: ConfigType | AutoLoad) -> None:
-    """On ESP32 and LibreTiny the rate is changed by the uart component's own UART class."""
-    if isinstance(config, AutoLoad) or not config[CONF_AUTO_BAUD]:
-        return
-    if CORE.is_esp32:
-        uart_class = uart.IDFUARTComponent
-    elif CORE.is_libretiny:
-        uart_class = uart.LibreTinyUARTComponent
-    else:
-        return
-    bus = fv.get_declaring_config(config[CONF_UART_ID])
-    if not bus[CONF_ID].type.inherits_from(uart_class):
-        raise cv.Invalid(
-            f"{CONF_AUTO_BAUD} needs a UART of the uart component on this platform",
-            path=[CONF_AUTO_BAUD],
-        )
-
-
-def _final_validate(config: ConfigType | AutoLoad) -> ConfigType | AutoLoad:
-    _validate_refresh_actions(config)
-    _validate_auto_baud_uart(config)
-    return config
-
-
-FINAL_VALIDATE_SCHEMA = _final_validate
-
-
-@automation.register_action(
-    "tuya.refresh",
-    TuyaRefreshAction,
+# Asks a low_power MCU for its full state again
+automation.register_apply_action(
+    ACTION_REFRESH,
     cv.Schema({cv.Required(CONF_TUYA_ID): cv.use_id(TuyaUART)}),
-    synchronous=True,
+    automation.ApplyCall("request_low_power_refresh()"),
+    id_key=CONF_TUYA_ID,
 )
-async def tuya_refresh_to_code(config, action_id, template_arg, args):
-    parent = await cg.get_variable(config[CONF_TUYA_ID])
-    return cg.new_Pvariable(action_id, template_arg, parent)
