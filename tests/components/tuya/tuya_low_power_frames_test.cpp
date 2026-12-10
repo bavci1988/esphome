@@ -1354,4 +1354,81 @@ TEST_F(TuyaLowPowerAutoBaudFrames, WritesWaitForTheRate) {
   EXPECT_EQ(sent[0].payload, (std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x01}));
 }
 
+// A packet of the MCU update: command, offset, then the image bytes from that offset
+std::vector<uint8_t> update_packet(uint8_t command, const std::vector<uint8_t> &image, uint32_t offset, size_t len) {
+  std::vector<uint8_t> frame{command, static_cast<uint8_t>(offset >> 24), static_cast<uint8_t>(offset >> 16),
+                             static_cast<uint8_t>(offset >> 8), static_cast<uint8_t>(offset)};
+  frame.insert(frame.end(), image.begin() + offset, image.begin() + offset + len);
+  return frame;
+}
+
+std::vector<uint8_t> update_image(size_t size) {
+  std::vector<uint8_t> image(size);
+  for (size_t i = 0; i < size; i++)
+    image[i] = static_cast<uint8_t>(i * 7);
+  return image;
+}
+
+TEST_F(TuyaLowPowerSleep, VersionZeroMcuUpdateSendsTheImage) {
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  const auto image = update_image(300);
+  EXPECT_FALSE(this->tuya_.low_power_update_mcu(nullptr, 0));
+  ASSERT_TRUE(this->tuya_.low_power_update_mcu(image.data(), image.size()));
+  EXPECT_FALSE(this->tuya_.low_power_update_mcu(image.data(), image.size()));
+  this->step_(6000);
+  EXPECT_EQ(this->sent_(), (Frames{{0x0D, 0x00, 0x00, 0x01, 0x2C}}));
+  // 256-byte packets after the erase, which has no answer
+  this->receive_(6100, {0x00, 0x0D, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x0C, 0x00}}));
+  this->step_(7099);
+  EXPECT_TRUE(this->sent_().empty());
+  this->step_(7100);
+  EXPECT_EQ(this->sent_(), (Frames{update_packet(0x0E, image, 0, 256)}));
+
+  // Writes, sleep requests and network states wait for the update
+  this->tuya_.set_boolean_datapoint_value(1, false);
+  this->receive_(7200, {0x00, 0x38, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x03}}));
+  EXPECT_FALSE(this->tuya_.request_low_power_refresh());
+
+  this->receive_(7300, {0x00, 0x0E, {}});
+  EXPECT_EQ(this->sent_(), (Frames{update_packet(0x0E, image, 256, 44)}));
+  this->receive_(7400, {0x00, 0x0E, {}});
+  EXPECT_EQ(this->sent_(), (Frames{update_packet(0x0E, image, 300, 0)}));
+  // An answer to the end packet: the MCU's sum check failed, and it keeps its firmware
+  this->receive_(7500, {0x00, 0x0E, {}});
+  EXPECT_TRUE(this->sent_().empty());
+  EXPECT_TRUE(this->tuya_.request_low_power_refresh());
+}
+
+TEST_F(TuyaLowPowerSleep, McuUpdateGivesUpOnAnUnacknowledgedPacket) {
+  this->sync_version_three_(V3_SLEEP_PRODUCT);
+  const auto image = update_image(1500);
+  ASSERT_TRUE(this->tuya_.low_power_update_mcu(image.data(), image.size()));
+  this->step_(1000);
+  EXPECT_EQ(this->sent_(), (Frames{{0x0A, 0x00, 0x00, 0x05, 0xDC}}));
+  // Version 3 erases with the start; 1024-byte packets
+  this->receive_(1100, {0x03, 0x0A, {0x02}});
+  this->step_(1150);
+  EXPECT_EQ(this->sent_(), (Frames{update_packet(0x0B, image, 0, 1024)}));
+  for (uint32_t t = 3200; t <= 7400; t += 2100) {
+    this->step_(t);
+    this->step_(t + 50);
+    EXPECT_EQ(this->sent_(), (Frames{update_packet(0x0B, image, 0, 1024)}));
+  }
+  this->step_(9500);
+  EXPECT_TRUE(this->sent_().empty());
+  EXPECT_TRUE(this->tuya_.request_low_power_refresh());
+}
+
+TEST_F(TuyaLowPowerSleep, McuUpdateWithoutAnAnswerToTheStart) {
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  const auto image = update_image(10);
+  ASSERT_TRUE(this->tuya_.low_power_update_mcu(image.data(), image.size()));
+  this->step_(1000);
+  EXPECT_EQ(this->sent_(), (Frames{{0x0D, 0x00, 0x00, 0x00, 0x0A}}));
+  this->step_(4001);
+  EXPECT_TRUE(this->tuya_.request_low_power_refresh());
+}
+
 }  // namespace esphome::tuya::testing

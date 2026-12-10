@@ -148,6 +148,8 @@ const LogString *TuyaUART::low_power_link_blocker_(bool in_frame_handler) const 
     return LOG_STR("commands queued");
   if (this->lp_mcu_wake_pulse_active_ || this->lp_awake_notification_pending_)
     return LOG_STR("waking the MCU");
+  if (this->low_power_mcu_updating_())
+    return LOG_STR("MCU update");
   if (this->parent_->available() != 0)
     return LOG_STR("bytes waiting");
   // In the frame handler, the frame being handled is not one still coming in
@@ -251,7 +253,7 @@ uint8_t TuyaUART::grant_low_power_sleep_(bool in_frame_handler) {
   const LogString *blocker = this->low_power_sleep_blocker_(in_frame_handler);
   this->log_low_power_sleep_blocker_(blocker);
   if (blocker != nullptr)
-    return host != nullptr && host->ota_busy() ? LP_V0_BUSY_UPGRADE : LP_V0_BUSY;
+    return (host != nullptr && host->ota_busy()) || this->low_power_mcu_updating_() ? LP_V0_BUSY_UPGRADE : LP_V0_BUSY;
   if (!host->standby_services_quiesced()) {
     // The MCU learns of the grant only once every network service has stopped
     this->lp_cmd38_pending_ = true;

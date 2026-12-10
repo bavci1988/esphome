@@ -86,6 +86,10 @@ bool TuyaUART::check_low_power_uart_rx_errors_() {
 
 bool TuyaUART::check_low_power_write_(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
                                       size_t len) {
+  if (this->low_power_mcu_updating_()) {
+    ESP_LOGW(LP_TAG, "Refusing a write of datapoint %u while the MCU firmware is updated", datapoint_id);
+    return false;
+  }
   if (!TuyaLowPowerSleepWindow::valid_datapoint(datapoint_id, static_cast<uint8_t>(datapoint_type), data, len)) {
     ESP_LOGE(LP_TAG, "Refusing a malformed write of datapoint %u", datapoint_id);
     return false;
@@ -96,7 +100,7 @@ bool TuyaUART::check_low_power_write_(uint8_t datapoint_id, TuyaDatapointType da
 }
 
 bool TuyaUART::request_low_power_refresh() {
-  if (!this->lp_session_.ready())
+  if (!this->lp_session_.ready() || this->low_power_mcu_updating_())
     return false;
   if (this->lp_v3_) {
     this->send_empty_command_(static_cast<TuyaCommandType>(0x08));
@@ -144,6 +148,7 @@ void TuyaUART::loop_low_power_() {
       break;
   }
   this->process_low_power_queue_();
+  this->poll_low_power_mcu_update_();
   this->poll_low_power_v3_status_();
   this->poll_low_power_sleep_();
 }
@@ -355,9 +360,10 @@ void TuyaUART::process_low_power_queue_() {
     queue.erase(std::remove_if(queue.begin(), queue.end(), [](const TuyaCommand &c) { return !is_low_power_write(c); }),
                 queue.end());
   }
+  // A running MCU update owns the line
   if (this->lp_session_.busy() || this->lp_wire_.active() || this->lp_wire_.faulted() ||
-      this->expected_response_.has_value() || this->reader_.receiving() || this->handling_frame_ ||
-      static_cast<uint32_t>(wire_now - this->last_command_timestamp_) <= LP_COMMAND_DELAY_MS)
+      this->low_power_mcu_updating_() || this->expected_response_.has_value() || this->reader_.receiving() ||
+      this->handling_frame_ || static_cast<uint32_t>(wire_now - this->last_command_timestamp_) <= LP_COMMAND_DELAY_MS)
     return;
   // Before the product info only CMD01 may go out; writes wait until the MCU's state is known.
   auto next = std::find_if(this->command_queue_.begin(), this->command_queue_.end(), [&](const TuyaCommand &c) {
@@ -397,24 +403,28 @@ void TuyaUART::process_low_power_queue_() {
 }
 
 // Sends one frame right away, outside the queue: ACKs and time replies must not wait behind a write.
-void TuyaUART::send_low_power_direct_(uint8_t command, const uint8_t *data, size_t len) {
-  if (len > 65535)
+void TuyaUART::send_low_power_direct_(uint8_t command, const uint8_t *data, size_t len, const uint8_t *tail,
+                                      size_t tail_len) {
+  const size_t total = len + tail_len;
+  if (total > 65535)
     return;
   // A partial frame kept by an idle flush must not merge into the reply
   this->reader_.drop_kept();
   this->lp_v3_idle_since_ms_ = App.get_loop_component_start_time();
-  const uint8_t header[] = {0x55, 0xAA, 0x00, command, static_cast<uint8_t>(len >> 8), static_cast<uint8_t>(len)};
-  const uint8_t checksum = sum_bytes(header, sizeof(header)) + sum_bytes(data, len);
+  const uint8_t header[] = {0x55, 0xAA, 0x00, command, static_cast<uint8_t>(total >> 8), static_cast<uint8_t>(total)};
+  const uint8_t checksum = sum_bytes(header, sizeof(header)) + sum_bytes(data, len) + sum_bytes(tail, tail_len);
   this->write_array(header, sizeof(header));
   if (len != 0)
     this->write_array(data, len);
+  if (tail_len != 0)
+    this->write_array(tail, tail_len);
   this->write_byte(checksum);
 }
 
 void TuyaUART::send_low_power_network_() {
   // Not during a write or status series, nor in quarantine: the 1 s interval and the next product info resend it
   if (!this->lp_session_.has_product() || this->lp_session_.busy() || this->lp_wire_.faulted() ||
-      this->low_power_network_held_())
+      this->low_power_network_held_() || this->low_power_mcu_updating_())
     return;
   // The MCU reports only to a module "connected to the cloud" (0x04): sent whenever the network is up.
   uint8_t status = 0x02;
@@ -485,6 +495,8 @@ void TuyaUART::finish_low_power_sync_() {
 }
 
 void TuyaUART::handle_low_power_command_(uint8_t command, uint8_t version, const uint8_t *data, size_t len) {
+  if (this->low_power_mcu_updating_() && this->handle_low_power_mcu_update_(command, data, len))
+    return;
   switch (command) {
     case 0x00:  // Heartbeat; 00 only right after the MCU started.
       if (len != 1 || data[0] != 0)

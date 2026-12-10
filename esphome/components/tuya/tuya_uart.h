@@ -126,6 +126,10 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   /// After a standby: expected_source is true when one of the configured wake sources woke the module, wake_gpio
   /// when the MCU's wake line did. The platform clears its own standby request itself.
   void low_power_standby_resumed(bool expected_source, bool wake_gpio, bool wake_timer = false);
+  /// Sends an MCU firmware image with the Tuya MCU update commands. The image must stay valid until the update
+  /// ends: the module restarts after the transfer, or logs the failure. Datapoint writes are refused meanwhile.
+  /// False when the MCU is not identified yet or an update is running.
+  bool low_power_update_mcu(const uint8_t *image, size_t size);
 #endif  // USE_TUYA_LOW_POWER
   void set_heartbeat(bool heartbeat) { this->heartbeat_ = heartbeat; }
   void set_datapoint_ack(bool datapoint_ack) { this->datapoint_ack_ = datapoint_ack; }
@@ -152,7 +156,9 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void handle_low_power_frame_(uint8_t command, uint8_t version, const uint8_t *buffer, size_t len);
   void handle_low_power_command_(uint8_t command, uint8_t version, const uint8_t *data, size_t len);
   void send_low_power_raw_command_(const TuyaCommand &command);
-  void send_low_power_direct_(uint8_t command, const uint8_t *data, size_t len);
+  // tail: more payload after data, so a large packet needs no buffer of its own
+  void send_low_power_direct_(uint8_t command, const uint8_t *data, size_t len, const uint8_t *tail = nullptr,
+                              size_t tail_len = 0);
   // The list lives on the stack, so short replies need no heap
   void send_low_power_direct_(uint8_t command, std::initializer_list<uint8_t> payload) {
     this->send_low_power_direct_(command, payload.begin(), payload.size());
@@ -204,6 +210,13 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void cancel_low_power_standby_();
   void send_low_power_awake_notification_();
   void send_low_power_awake_frame_();
+  // The MCU firmware update, in tuya_low_power_update.cpp
+  bool low_power_mcu_updating_() const { return this->lp_update_ != McuUpdate::MCU_UPDATE_IDLE; }
+  void poll_low_power_mcu_update_();
+  /// True when the frame belonged to the running update
+  bool handle_low_power_mcu_update_(uint8_t command, const uint8_t *data, size_t len);
+  void send_low_power_update_packet_();
+  void fail_low_power_mcu_update_(const LogString *reason);
   // auto_baud, in tuya_low_power_autobaud.cpp; without it the rate is fixed and these do nothing.
   // start: true when the scan sends the product query. poll: false until the rate is found, so nothing else is
   // sent. probe_sent: a CMD01 went out. frame: false for a frame the scan took, which is not handled further.
@@ -307,6 +320,24 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   uint32_t lp_mcu_woken_ms_{0};  // End of the last wake pulse
   uint32_t lp_mcu_heard_ms_{0};  // Last valid frame from the MCU
   uint32_t lp_write_sent_ms_{0};
+  const uint8_t *lp_update_image_{nullptr};
+  uint32_t lp_update_size_{0};
+  uint32_t lp_update_offset_{0};
+  uint32_t lp_update_sent_ms_{0};
+  uint16_t lp_update_packet_{256};
+  uint16_t lp_update_chunk_{0};
+  enum class McuUpdate : uint8_t {
+    MCU_UPDATE_IDLE,
+    MCU_UPDATE_START_PENDING,
+    MCU_UPDATE_START_SENT,
+    MCU_UPDATE_ERASE_WAIT,
+    MCU_UPDATE_SEND_PACKET,
+    MCU_UPDATE_PACKET_SENT,
+    MCU_UPDATE_FINAL_SENT,
+  };
+  McuUpdate lp_update_{McuUpdate::MCU_UPDATE_IDLE};
+  uint8_t lp_update_retries_{0};
+  uint8_t lp_update_percent_{0};
   enum class ProductProbe : uint8_t { PRODUCT_PROBE_NONE, PRODUCT_PROBE_QUEUED, PRODUCT_PROBE_DIRECT };
   // A product query waiting for the wake pulse to end.
   ProductProbe lp_probe_pending_{ProductProbe::PRODUCT_PROBE_NONE};
