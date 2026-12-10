@@ -843,6 +843,33 @@ TEST_F(TuyaLowPowerFrames, VersionZeroRefreshSetsDatapoint106) {
   EXPECT_EQ(sent[0].payload, (std::vector<uint8_t>{106, 0x01, 0x00, 0x01, 0x01}));
 }
 
+TEST_F(TuyaLowPowerSleep, VersionZeroSleepWindowOnRefusesSleep) {
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  this->receive_(5500, {0x00, 0x05, {101, 0x01, 0x00, 0x01, 0x01}});
+  this->sent_();
+  this->receive_(6500, {0x00, 0x38, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x01}}));
+  EXPECT_FALSE(this->host_.standby);
+}
+
+TEST_F(TuyaLowPowerSleep, VersionZeroChangedSleepWindowAsksForTheProductInfo) {
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  this->receive_(1000, {0x00, 0x05, {102, 0x00, 0x00, 0x04, 22, 0, 6, 0}});
+  this->receive_(1100, {0x00, 0x05, {102, 0x00, 0x00, 0x04, 23, 0, 6, 0}});
+  this->sent_();
+  // Its sleep mode may have changed: no sleep until the MCU sent its product info again
+  this->receive_(6000, {0x00, 0x38, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x01}, {0x01}}));
+  EXPECT_FALSE(this->host_.standby);
+}
+
+TEST_F(TuyaLowPowerFrames, MalformedSleepWindowWriteIsRefused) {
+  this->synchronize_v3_();
+  this->tuya_.force_set_raw_datapoint_value(102, {22, 30});  // The HC32 would read four bytes
+  this->step_(1400);
+  EXPECT_TRUE(this->uart_.sent().empty());
+}
+
 TEST_F(TuyaLowPowerFrames, MalformedReportLeavesAnOverdueWriteToTheStatusQuery) {
   this->handshake_(3);
   this->uart_.sent();

@@ -965,6 +965,10 @@ void TuyaUART::send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType da
 
 void TuyaUART::send_datapoint_write(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
                                     size_t len, bool forced) {
+#ifdef USE_TUYA_LOW_POWER
+  if (this->low_power_ && !this->check_low_power_write_(datapoint_id, datapoint_type, data, len))
+    return;
+#endif
   const TuyaCommandType write = this->datapoint_write_cmd_();
   std::vector<uint8_t> buffer;
   buffer.reserve(4 + len);

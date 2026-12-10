@@ -45,7 +45,9 @@ static bool valid_datapoints(const uint8_t *data, size_t len) {
   size_t size = len < 4 ? 0 : 1;
   for (size_t offset = 0; size != 0 && offset < len; offset += size) {
     size = report_entry_size(data + offset, len - offset);
-    if (size != 0 && data[offset + 1] == static_cast<uint8_t>(TuyaDatapointType::BOOLEAN) && data[offset + 4] > 1)
+    if (size != 0 &&
+        ((data[offset + 1] == static_cast<uint8_t>(TuyaDatapointType::BOOLEAN) && data[offset + 4] > 1) ||
+         !TuyaLowPowerSleepWindow::valid_datapoint(data[offset], data[offset + 1], data + offset + 4, size - 4)))
       size = 0;
   }
   return size != 0;
@@ -79,6 +81,17 @@ bool TuyaUART::check_low_power_uart_rx_errors_() {
   auto &queue = this->command_queue_;
   queue.erase(std::remove_if(queue.begin(), queue.end(), [](const TuyaCommand &c) { return !is_low_power_write(c); }),
               queue.end());
+  return true;
+}
+
+bool TuyaUART::check_low_power_write_(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
+                                      size_t len) {
+  if (!TuyaLowPowerSleepWindow::valid_datapoint(datapoint_id, static_cast<uint8_t>(datapoint_type), data, len)) {
+    ESP_LOGE(LP_TAG, "Refusing a malformed write of datapoint %u", datapoint_id);
+    return false;
+  }
+  if (this->lp_sleep_window_.written(datapoint_id))
+    this->begin_low_power_product_retry_(App.get_loop_component_start_time());
   return true;
 }
 
@@ -484,6 +497,9 @@ void TuyaUART::handle_low_power_command_(uint8_t command, uint8_t version, const
         this->lp_session_.reset_status();
         this->lp_network_status_ = 0xFF;
         this->lp_v3_mode_acked_ = false;  // A restarted version-3 MCU needs the working-mode handshake again
+        // Its sleep mode may have changed, as an HC32 computes it from its sleep window
+        this->lp_sleep_window_.mcu_restarted();
+        this->begin_low_power_product_retry_(App.get_loop_component_start_time());
         this->send_low_power_network_();
         this->send_empty_command_(static_cast<TuyaCommandType>(0x13));
       }
@@ -520,6 +536,7 @@ void TuyaUART::handle_low_power_command_(uint8_t command, uint8_t version, const
         this->lp_network_status_ = 0xFF;
       }
       this->lp_session_.product_received();
+      this->lp_sleep_window_.product_received();
       // A valid product info ends the quarantine after an ACK timeout; the full status is still needed.
       if (this->lp_wire_.faulted())
         this->lp_wire_.recovered();
@@ -572,8 +589,13 @@ void TuyaUART::handle_low_power_command_(uint8_t command, uint8_t version, const
         ESP_LOGW(LP_TAG, "Rejecting malformed CMD05 report");
         return;
       }
-      for (size_t offset = 0; offset < len; offset += 4 + encode_uint16(data[offset + 2], data[offset + 3]))
+      bool stale = false;
+      for (size_t offset = 0; offset < len; offset += 4 + encode_uint16(data[offset + 2], data[offset + 3])) {
         this->send_low_power_direct_(0x05, {0x00, data[offset]});
+        stale |= this->lp_sleep_window_.reported(data[offset], data + offset + 4);
+      }
+      if (stale)
+        this->begin_low_power_product_retry_(App.get_loop_component_start_time());
       this->lp_session_.observe_report(App.get_loop_component_start_time());
       this->handle_datapoints_(data, len, false);
       return;

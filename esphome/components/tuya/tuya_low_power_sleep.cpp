@@ -164,6 +164,8 @@ const LogString *TuyaUART::low_power_standby_blocker_() const {
   // Version 0 sleeps on its own request (sm=1), version 3 on the module's offer (sm=2)
   if (this->lp_product_.sleep_mode != (this->lp_v3_ ? 2 : 1))
     return LOG_STR("MCU sleep mode");
+  if (!this->lp_v3_ && !this->lp_sleep_window_.standby_mode_stable())
+    return LOG_STR("MCU sleep window");
   if (this->lp_wake_input_ < 0 || host->standby_wake_pin() != this->lp_wake_input_)
     return LOG_STR("wake input differs from the MCU's");
   if (!host->standby_requires_external_sync())

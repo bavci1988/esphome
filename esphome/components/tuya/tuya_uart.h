@@ -14,6 +14,7 @@
 #include "tuya_low_power.h"
 #include "tuya_low_power_host.h"
 #include "tuya_low_power_product.h"
+#include "tuya_low_power_sleep_window.h"
 #include "tuya_low_power_standby_state.h"
 #include "tuya_low_power_uart_errors.h"
 #include "tuya_low_power_wire_transactions.h"
@@ -168,6 +169,9 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void begin_low_power_product_retry_(uint32_t now);
   void poll_low_power_product_recovery_();
   void finish_low_power_sync_();
+  /// False for a write the MCU must not get; asks for the product info again when the write may change its sleep
+  /// mode.
+  bool check_low_power_write_(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data, size_t len);
   /// True when the MCU UART counted new RX errors: the link is resynchronized as after an ACK timeout.
   bool check_low_power_uart_rx_errors_();
   uint32_t low_power_uart_rx_error_count_() const {
@@ -283,6 +287,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   TuyaLowPowerWireTransactions lp_wire_{};
   TuyaLowPowerProductInfo lp_product_{};
   TuyaLowPowerUartErrors lp_uart_rx_errors_{};
+  TuyaLowPowerSleepWindow lp_sleep_window_{};
   CallbackManager<void()> mcu_ready_callback_{};
 #ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
   TuyaLowPowerAutoBaud lp_autobaud_{};
