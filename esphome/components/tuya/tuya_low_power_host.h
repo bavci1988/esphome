@@ -22,10 +22,10 @@ class TuyaLowPowerHost {
  public:
   /// Whether the MCU link is idle and in sync, so sleep is allowed from its side.
   virtual void set_mcu_synchronized(bool synchronized) = 0;
-  /// Monotonic count of received bytes lost or damaged by the MCU UART; 0 if the platform cannot tell.
-  virtual uint32_t uart_rx_error_count() const { return 0; }
   /// An update is being written, so the module must stay awake.
   virtual bool ota_busy() const = 0;
+  /// Count of received bytes the MCU UART lost or damaged, only ever growing; 0 if the platform cannot tell.
+  virtual uint32_t uart_rx_error_count() const { return 0; }
 
   /// Whether the platform can put the module into standby on the MCU's request.
   virtual bool standby_supported() const = 0;

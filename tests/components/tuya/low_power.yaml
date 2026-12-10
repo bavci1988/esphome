@@ -16,6 +16,8 @@ tuya:
     inverted: true
   on_mcu_ready:
     - logger.log: "MCU ready"
+    - tuya.refresh:
+        tuya_id: tuya_mcu
 
 climate:
   - platform: tuya
