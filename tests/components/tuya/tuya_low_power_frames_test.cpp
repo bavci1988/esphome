@@ -1431,4 +1431,103 @@ TEST_F(TuyaLowPowerSleep, McuUpdateWithoutAnAnswerToTheStart) {
   EXPECT_TRUE(this->tuya_.request_low_power_refresh());
 }
 
+TEST_F(TuyaLowPowerFrames, ForcedWriteIsNotReplacedByANewerOne) {
+  this->handshake_(3);
+  this->uart_.sent();
+  this->receive_(200, {0x03, 0x02, {}});
+  this->receive_(300, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x05}});
+  this->step_(800);
+  this->uart_.sent();
+  // A write to DP2 is in flight, so the DP1 writes wait in the queue
+  this->tuya_.set_integer_datapoint_value(2, 9);
+  this->step_(1400);
+  ASSERT_EQ(this->uart_.sent().size(), 1u);
+  this->tuya_.force_set_boolean_datapoint_value(1, true);
+  this->tuya_.set_boolean_datapoint_value(1, false);
+  std::vector<uint8_t> values;
+  uint32_t now = 1500;
+  for (const std::vector<uint8_t> &report :
+       {std::vector<uint8_t>{0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x09},
+        std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x01}, std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x00}}) {
+    this->receive_(now, {0x03, 0x07, report});
+    this->step_(now + 10);
+    now += 100;
+    for (const auto &f : this->uart_.sent())
+      values.push_back(f.payload.back());
+  }
+  EXPECT_EQ(values, (std::vector<uint8_t>{0x01, 0x00}));
+}
+
+TEST_F(TuyaLowPowerFrames, RequestBackToTheOldValueWhileAWriteIsSentGoesOut) {
+  this->handshake_(3);
+  this->uart_.sent();
+  this->receive_(200, {0x03, 0x02, {}});
+  this->receive_(300, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x05}});
+  this->step_(800);
+  this->uart_.sent();
+  this->tuya_.set_boolean_datapoint_value(1, true);
+  this->step_(1400);
+  ASSERT_EQ(this->uart_.sent().size(), 1u);
+  // Off is the last reported value, but "on" is on the wire
+  this->tuya_.set_boolean_datapoint_value(1, false);
+  this->receive_(1500, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x01}});
+  this->step_(1510);
+  const auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].payload, (std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x00}));
+}
+
+TEST_F(TuyaLowPowerFrames, RequestBackToTheReportedValueReplacesAQueuedWrite) {
+  this->handshake_(3);
+  this->uart_.sent();
+  this->receive_(200, {0x03, 0x02, {}});
+  this->receive_(300, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x05}});
+  this->step_(800);  // The status is complete once its frames have been quiet for 500 ms
+  this->uart_.sent();
+
+  // A write to DP2 is in flight, so the DP1 write waits in the queue
+  this->tuya_.set_integer_datapoint_value(2, 9);
+  this->step_(1400);
+  ASSERT_EQ(this->uart_.sent().size(), 1u);
+  this->tuya_.set_boolean_datapoint_value(1, true);
+  // Back to the reported value (off) before the queued write went out: it replaces the queued "on"
+  this->tuya_.set_boolean_datapoint_value(1, false);
+  this->receive_(1500, {0x03, 0x07, {0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x09}});
+  this->step_(1510);
+  auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x06);
+  EXPECT_EQ(sent[0].payload, (std::vector<uint8_t>{0x01, 0x01, 0x00, 0x01, 0x00}));
+}
+
+TEST_F(TuyaLowPowerSleep, VersionZeroWakeWithTheNetworkKeptSendsNoNetworkState) {
+  this->host_.keeps_network = true;
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  this->receive_(6000, {0x00, 0x38, {0x00}});
+  // With the network kept, CMD12/01 follows the consent at once, and the first standby attempt goes ahead
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x00}, {0x12, 0x01}}));
+  EXPECT_TRUE(this->tuya_.low_power_prepare_for_standby());
+  this->tuya_.low_power_standby_resumed(true, true);
+  EXPECT_EQ(this->sent_(), (Frames{{0x12, 0x00}}));
+  this->host_.standby = false;
+  EXPECT_TRUE(this->network_interval_(6100).empty());
+}
+
+TEST_F(TuyaLowPowerSleep, VersionZeroUnsynchronizedMcuIsNotGranted) {
+  this->handshake_(0, V0_SLEEP_PRODUCT);
+  this->sent_();
+  this->receive_(6000, {0x00, 0x38, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x01}}));
+  EXPECT_FALSE(this->host_.standby);
+  EXPECT_FALSE(this->tuya_.low_power_prepare_for_standby());
+}
+
+TEST_F(TuyaLowPowerSleep, AssumedFlushCountsAsSent) {
+  this->sync_version_three_(V3_SLEEP_PRODUCT);
+  this->uart_.flush_result = uart::UARTFlushResult::UART_FLUSH_RESULT_ASSUMED_SUCCESS;
+  this->receive_(6000, {0x03, 0x91, {0x02}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x91, 0x02, 0x00}}));
+  EXPECT_TRUE(this->host_.standby);
+}
+
 }  // namespace esphome::tuya::testing
