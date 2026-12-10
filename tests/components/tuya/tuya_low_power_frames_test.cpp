@@ -232,6 +232,7 @@ class FakeHost final : public TuyaLowPowerHost {
   void request_standby(bool requested) override { this->standby = requested; }
   bool standby_requested() const override { return this->standby; }
   bool network_quiescing() const override { return false; }
+  bool standby_keeps_network() const override { return this->keeps_network; }
   uint32_t uart_rx_error_count() const override { return this->rx_errors; }
   int configure_wake_lines(int wake_gpio, int /*mcu_wake_gpio*/, bool /*mcu_wake_active_high*/,
                            bool create_mcu_wake_output) override {
@@ -249,6 +250,7 @@ class FakeHost final : public TuyaLowPowerHost {
   bool quiesced{true};
   bool preflight{false};
   bool standby{false};
+  bool keeps_network{false};
   uint32_t rx_errors{0};
 };
 
@@ -574,6 +576,46 @@ TEST_F(TuyaLowPowerSleep, VersionZeroGrantNotifyAndWake) {
   this->host_.standby = false;
   this->receive_(6000, {0x00, 0x38, {0x00}});
   EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x01}}));
+}
+
+TEST_F(TuyaLowPowerSleep, VersionZeroKeptNetworkSleepsAgainAfterItsOwnWake) {
+  this->host_.keeps_network = true;
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  // The MCU's request ends the wake guard; CMD12/01 follows the consent, so the first attempt goes ahead
+  this->receive_(1000, {0x00, 0x38, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x00}, {0x12, 0x01}}));
+  EXPECT_TRUE(this->host_.standby);
+  EXPECT_TRUE(this->tuya_.low_power_prepare_for_standby());
+
+  // A decline by the platform keeps the consent: no CMD12/00, and the standby is asked for again
+  this->host_.standby = false;
+  this->tuya_.low_power_standby_cancelled();
+  EXPECT_TRUE(this->sent_().empty());
+  EXPECT_TRUE(this->host_.standby);
+  EXPECT_TRUE(this->tuya_.low_power_prepare_for_standby());
+
+  // Network data woke the module, not the MCU: it sleeps again without a new request
+  this->host_.standby = false;
+  this->tuya_.low_power_standby_resumed(true, false);
+  EXPECT_TRUE(this->sent_().empty());
+  EXPECT_TRUE(this->host_.standby);
+  EXPECT_TRUE(this->tuya_.low_power_prepare_for_standby());
+
+  // A timer wake reads the MCU state through datapoint 106; the write ends the consent
+  this->tuya_.low_power_standby_resumed(true, false, true);
+  this->step_(1100);
+  EXPECT_EQ(this->sent_(), (Frames{{0x12, 0x00}, {0x09, 0x6A, 0x01, 0x00, 0x01, 0x01}}));
+  EXPECT_FALSE(this->host_.standby);
+
+  // The MCU's wake line still ends a later consent
+  this->receive_(1150, {0x00, 0x09, {}});
+  this->receive_(1200, {0x00, 0x05, {0x6A, 0x01, 0x00, 0x01, 0x01}});
+  this->step_(1700);
+  this->sent_();
+  this->receive_(9000, {0x00, 0x38, {0x00}});
+  EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x00}, {0x12, 0x01}}));
+  this->tuya_.low_power_standby_resumed(true, true);
+  EXPECT_EQ(this->sent_(), (Frames{{0x12, 0x00}}));
 }
 
 TEST_F(TuyaLowPowerSleep, VersionZeroMcuTrafficEndsTheConsent) {

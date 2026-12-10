@@ -59,6 +59,25 @@ TEST(TuyaLowPowerStandbyState, ResumeActions) {
   EXPECT_EQ(s.resumed(true, true), Action::RESUME_ACTION_NONE);  // Requested, but CMD12/01 never sent
 }
 
+TEST(TuyaLowPowerStandbyState, KeptConsentSurvivesDeclinesAndOwnWakes) {
+  State s;
+  s.notification_sent_with_consent();  // No request: nothing to notify
+  EXPECT_FALSE(s.ready_for_pm());
+  EXPECT_TRUE(s.accept_request());
+  s.notification_sent_with_consent();
+  EXPECT_TRUE(s.ready_for_pm());  // No decline on purpose
+  EXPECT_FALSE(s.cancelled(true));
+  EXPECT_TRUE(s.ready_for_pm());
+  EXPECT_EQ(s.resumed(true, false, true), Action::RESUME_ACTION_KEEP_CONSENT);
+  EXPECT_TRUE(s.ready_for_pm());
+  EXPECT_EQ(s.resumed(true, true, true), Action::RESUME_ACTION_SEND_WAKE);  // The MCU woke the module
+  EXPECT_FALSE(s.requested());
+
+  EXPECT_TRUE(s.accept_request());
+  s.notification_sent_with_consent();
+  EXPECT_EQ(s.resumed(false, false, true), Action::RESUME_ACTION_REQUIRE_RESYNC);  // An unexpected source
+}
+
 TEST(TuyaLowPowerStandbyState, TransportFaultBlocksUntilRecovered) {
   State s;
   EXPECT_TRUE(s.accept_request());

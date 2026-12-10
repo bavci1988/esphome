@@ -125,7 +125,7 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void low_power_standby_cancelled();
   /// After a standby: expected_source is true when one of the configured wake sources woke the module, wake_gpio
   /// when the MCU's wake line did. The platform clears its own standby request itself.
-  void low_power_standby_resumed(bool expected_source, bool wake_gpio);
+  void low_power_standby_resumed(bool expected_source, bool wake_gpio, bool wake_timer = false);
 #endif  // USE_TUYA_LOW_POWER
   void set_heartbeat(bool heartbeat) { this->heartbeat_ = heartbeat; }
   void set_datapoint_ack(bool datapoint_ack) { this->datapoint_ack_ = datapoint_ack; }

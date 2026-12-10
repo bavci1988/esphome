@@ -229,6 +229,12 @@ void TuyaUART::handle_low_power_sleep_request_(const uint8_t *data, size_t len) 
       this->lp_network_status_ = 0xFF;
     }
   }
+  // With the network kept connected, the MCU's sleep request ends the wake guard. A report it still has (the HC32
+  // can send CMD38 before a delayed report) wakes the module through the MCU's own wake line, like any report
+  // during a standby. With a parked network the guard stays: the MCU gets the network state again first.
+  if (!this->lp_v3_ && this->lp_host_ != nullptr && this->lp_host_->standby_keeps_network() &&
+      now - this->lp_wake_guard_ms_ < LP_WAKE_GUARD_MS)
+    this->lp_wake_guard_ms_ = now - LP_WAKE_GUARD_MS;
   // The frame's first byte already ended a consent or a preflight; just after a preflight it is busy
   if (now - this->lp_cmd38_cooldown_ms_ < LP_SLEEP_COOLDOWN_MS) {
     this->send_low_power_direct_(LP_V0_SLEEP_CMD, {0x00, LP_V0_BUSY});
@@ -266,7 +272,13 @@ void TuyaUART::send_low_power_consent_(uint8_t command, uint8_t subcommand) {
   }
   this->lp_cmd38_deferred_ = false;
   this->send_low_power_direct_(command, {subcommand, 0x00});
-  if (this->flush_low_power_()) {
+  // With the network kept connected, the standby follows the consent without another wait, so CMD12/01 goes out
+  // now, as the original firmware sends it right after 38 00 00; the first standby attempt can then go ahead.
+  const bool notify = !this->lp_v3_ && this->lp_host_->standby_keeps_network();
+  if (this->flush_low_power_() &&
+      (!notify || (this->send_low_power_direct_(LP_V0_SLEEP_NOTICE_CMD, {0x01}), this->flush_low_power_()))) {
+    if (notify)
+      this->lp_standby_.notification_sent_with_consent();
     this->lp_host_->request_standby(true);
   } else {
     this->fail_low_power_transport_(LOG_STR("MCU UART flush failed"));
@@ -377,17 +389,37 @@ bool TuyaUART::low_power_prepare_for_standby() {
 }
 
 void TuyaUART::low_power_standby_cancelled() {
-  const bool compensate = this->lp_standby_.cancelled();
-  if (!this->lp_standby_.requested())
+  const bool keep = this->lp_host_->standby_keeps_network();
+  // CMD12/01 is out and the decline it caused itself is over: a cancel now is the platform's
+  const bool after_notice = this->lp_standby_.ready_for_pm();
+  const bool compensate = this->lp_standby_.cancelled(keep);
+  if (!this->lp_standby_.requested()) {
     this->lp_host_->request_standby(false);
+  } else if (keep && after_notice) {
+    ESP_LOGD(LP_TAG, "Standby attempt cancelled after CMD12/01; keeping the MCU's consent");
+    // The MCU still sleeps under its consent: ask again, as the platform may have dropped its request
+    this->lp_host_->request_standby(true);
+  }
   if (compensate)
     this->send_low_power_awake_notification_();
   this->update_low_power_sleep_lock_();
 }
 
-void TuyaUART::low_power_standby_resumed(bool expected_source, bool wake_gpio) {
+void TuyaUART::low_power_standby_resumed(bool expected_source, bool wake_gpio, bool wake_timer) {
+  const bool keep = this->lp_host_->standby_keeps_network();
   // A version-3 MCU is told about every wake that ends its consent, not only about one it caused itself
-  const auto action = this->lp_standby_.resumed(expected_source, wake_gpio || this->lp_v3_);
+  const auto action = this->lp_standby_.resumed(expected_source, wake_gpio || (this->lp_v3_ && !keep), keep);
+  if (action == TuyaLowPowerStandbyState::ResumeAction::RESUME_ACTION_KEEP_CONSENT) {
+    // The MCU's own changes can be lost while the module sleeps, so its state is read on every timer wake
+    if (wake_timer && !this->lp_v3_ && this->request_low_power_refresh()) {
+      ESP_LOGD(LP_TAG, "Timer wake: reading the MCU state");
+      return;
+    }
+    // The MCU did not wake the module and still sleeps: no CMD12/00, no wake guard, sleep again once idle
+    this->lp_host_->request_standby(true);
+    this->update_low_power_sleep_lock_();
+    return;
+  }
   this->lp_wake_guard_ms_ = App.get_loop_component_start_time();
   if (action == TuyaLowPowerStandbyState::ResumeAction::RESUME_ACTION_SEND_WAKE) {
     this->send_low_power_awake_notification_();
