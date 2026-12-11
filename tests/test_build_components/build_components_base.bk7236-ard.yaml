@@ -4,10 +4,10 @@ esphome:
 
 bk72xx:
   board: t3-u
-  # Until a LibreTiny release has the BK7236 family and the light sleep API
+  # Until a LibreTiny release has the BK7236 family (pr/bk7236-family-v2) and its light sleep
   framework:
     version: 1.14.0
-    source: https://github.com/bavci1988/libretiny.git#pr/bk7236-family
+    source: https://github.com/bavci1988/libretiny.git#pr/bk7236-light-sleep
 
 logger:
   level: VERY_VERBOSE
