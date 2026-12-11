@@ -2,10 +2,8 @@
 
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.const import CONF_BOARD
+from esphome.const import CONF_BOARD, CONF_POWER_SUPPLY
 from esphome.types import ConfigType
-
-CONF_POWER_SUPPLY = "power_supply"
 
 # How the board makes the chip's core voltage: the internal LDO, or the internal DC-DC converter
 # (an inductor at VDD_LX). The firmware and the bootloader must match it, or the SDK stops at boot.
