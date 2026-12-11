@@ -1,0 +1,19 @@
+esphome:
+  name: componenttestespbk7236
+  friendly_name: $component_name
+
+bk72xx:
+  board: t3-u
+  # Until a LibreTiny release has the BK7236 family (libretiny-eu/libretiny#467)
+  framework:
+    version: 1.14.0
+    source: https://github.com/bavci1988/libretiny.git#pr/bk7236-family-v2
+
+logger:
+  level: VERY_VERBOSE
+
+packages:
+  component_under_test: !include
+    file: $component_test_file
+    vars:
+      component_test_file: $component_test_file
