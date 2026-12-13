@@ -3,7 +3,6 @@
 # pylint: skip-file
 # ruff: noqa: C408, I001
 
-import ast
 import json
 import re
 from pathlib import Path
@@ -28,8 +27,7 @@ Any manual changes WILL BE LOST on regeneration.
 
 To customize this component:
   - Pin validators: Create gpio.py with validate_pin() or validate_usage()
-  - Schema extensions: Create schema.py with COMPONENT_SCHEMA or COMPONENT_PIN_SCHEMA,
-    and optionally FINAL_VALIDATE_SCHEMA and component_extra_to_code() for its options
+  - Schema extensions: Create schema.py with COMPONENT_SCHEMA or COMPONENT_PIN_SCHEMA
 
 Platform-specific code should be added to the main libretiny component
 (__init__.py in esphome/components/libretiny/) rather than here.
@@ -82,7 +80,7 @@ CONFIG_SCHEMA.prepend_extra(_set_core_data)
 
 
 async def to_code(config: ConfigType) -> MockObj:
-    {TO_CODE}
+    return await libretiny.component_to_code(config)
 
 
 @pins.PIN_SCHEMA_REGISTRY.register("{COMPONENT_LOWER}", PIN_SCHEMA)
@@ -128,18 +126,12 @@ VAR_SCHEMA = "COMPONENT_SCHEMA"
 VAR_PIN_SCHEMA = "COMPONENT_PIN_SCHEMA"
 VAR_GPIO_PIN = "validate_pin"
 VAR_GPIO_USAGE = "validate_usage"
-VAR_FINAL_VALIDATE = "FINAL_VALIDATE_SCHEMA"
-VAR_TO_CODE = "component_extra_to_code"
 
 # lines for code snippets
 SCHEMA_BASE = "libretiny.BASE_SCHEMA.extend({})"
 SCHEMA_EXTRA = f"libretiny.BASE_SCHEMA.extend({VAR_SCHEMA})"
 PIN_SCHEMA_BASE = "libretiny.gpio.BASE_PIN_SCHEMA"
-PIN_SCHEMA_EXTRA = f"libretiny.gpio.BASE_PIN_SCHEMA.extend({VAR_PIN_SCHEMA})"
-TO_CODE_BASE = "return await libretiny.component_to_code(config)"
-TO_CODE_EXTRA = f"""var = await libretiny.component_to_code(config)
-    await {VAR_TO_CODE}(config)
-    return var"""
+PIN_SCHEMA_EXTRA = f"libretiny.BASE_PIN_SCHEMA.extend({VAR_PIN_SCHEMA})"
 
 # supported root components
 COMPONENT_MAP = {
@@ -190,21 +182,6 @@ def subst_many(code: str, *templates: tuple[str, str]) -> str:
     return code
 
 
-def module_names(code: str) -> set[str]:
-    """Names bound at module level, so a comment, docstring or longer name is not taken as a hook."""
-    names = set()
-    for node in ast.parse(code).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        elif isinstance(node, ast.Assign):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names.add(node.target.id)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names.update((a.asname or a.name).split(".")[0] for a in node.names)
-    return names
-
-
 def check_base_code(code: str) -> None:
     code = subst_all(code, "DUMMY")
     formatted = format_str(code, mode=FileMode())
@@ -222,7 +199,6 @@ def write_component_code(
     schema_py = component_dir.joinpath("schema.py")
     init_py = component_dir.joinpath("__init__.py")
 
-    final_validate = None
     # gather all imports
     imports = {
         "gpio": set(),
@@ -239,35 +215,25 @@ def write_component_code(
         PIN_VALIDATION="None",
         USAGE_VALIDATION="None",
         SUPPORTS_ATOMICS=str(COMPONENT_SUPPORTS_ATOMICS.get(component, False)),
-        TO_CODE=TO_CODE_BASE,
         CODEOWNERS=repr(codeowners),
     )
 
     # parse gpio.py file to find custom validators
     if gpio_py.is_file():
-        gpio_names = module_names(gpio_py.read_text(encoding="utf-8"))
-        if VAR_GPIO_PIN in gpio_names:
+        gpio_code = gpio_py.read_text()
+        if VAR_GPIO_PIN in gpio_code:
             values["PIN_VALIDATION"] = VAR_GPIO_PIN
             imports["gpio"].add(VAR_GPIO_PIN)
-        if VAR_GPIO_USAGE in gpio_names:
-            values["USAGE_VALIDATION"] = VAR_GPIO_USAGE
-            imports["gpio"].add(VAR_GPIO_USAGE)
 
     # parse schema.py file to find schema extension
     if schema_py.is_file():
-        schema_names = module_names(schema_py.read_text(encoding="utf-8"))
-        if VAR_SCHEMA in schema_names:
+        schema_code = schema_py.read_text()
+        if VAR_SCHEMA in schema_code:
             values["SCHEMA"] = SCHEMA_EXTRA
             imports["schema"].add(VAR_SCHEMA)
-        if VAR_PIN_SCHEMA in schema_names:
+        if VAR_PIN_SCHEMA in schema_code:
             values["PIN_SCHEMA"] = PIN_SCHEMA_EXTRA
             imports["schema"].add(VAR_PIN_SCHEMA)
-        if VAR_FINAL_VALIDATE in schema_names:
-            # read by the config loader from this module
-            final_validate = f"from .schema import {VAR_FINAL_VALIDATE}  # noqa: F401"
-        if VAR_TO_CODE in schema_names:
-            values["TO_CODE"] = TO_CODE_EXTRA
-            imports["schema"].add(VAR_TO_CODE)
 
     # add import lines if needed
     import_lines = "\n".join(
@@ -275,8 +241,6 @@ def write_component_code(
     )
     if extra := COMPONENT_EXTRA_IMPORTS.get(component):
         import_lines = f"{extra}\n{import_lines}"
-    if final_validate:
-        import_lines = f"{import_lines}\n{final_validate}"
     code = subst_many(
         code,
         ("IMPORTS", import_lines),
@@ -285,7 +249,7 @@ def write_component_code(
     # format with black
     code = format_str(code, mode=FileMode())
     # write back to file
-    init_py.write_text(code, encoding="utf-8")
+    init_py.write_text(code)
 
 
 def write_component_boards(
@@ -323,7 +287,7 @@ def write_component_boards(
             root_families.append(board.family)
 
         board_h = variants_dir.joinpath(f"{board.name}.h")
-        board_code = board_h.read_text(encoding="utf-8")
+        board_code = board_h.read_text()
         board_pins = {}
         for match in re.finditer(pin_regex, board_code):
             pin_name = match[1]
@@ -350,7 +314,7 @@ def write_component_boards(
     # format with black
     code = format_str(code, mode=FileMode())
     # write back to file
-    boards_py.write_text(code, encoding="utf-8")
+    boards_py.write_text(code)
     return root_families
 
 
@@ -362,7 +326,7 @@ def write_const(
     const_py = components_dir.joinpath("libretiny").joinpath("const.py")
     if not const_py.is_file():
         raise FileNotFoundError(const_py)
-    code = const_py.read_text(encoding="utf-8")
+    code = const_py.read_text()
     components = sorted(components)
     v2f = families
     families = sorted(families)
@@ -410,7 +374,7 @@ def write_const(
     # format with black
     code = format_str(code, mode=FileMode())
     # write back to file
-    const_py.write_text(code, encoding="utf-8")
+    const_py.write_text(code)
 
 
 if __name__ == "__main__":

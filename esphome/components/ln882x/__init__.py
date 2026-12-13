@@ -13,8 +13,7 @@ Any manual changes WILL BE LOST on regeneration.
 
 To customize this component:
   - Pin validators: Create gpio.py with validate_pin() or validate_usage()
-  - Schema extensions: Create schema.py with COMPONENT_SCHEMA or COMPONENT_PIN_SCHEMA,
-    and optionally FINAL_VALIDATE_SCHEMA and component_extra_to_code() for its options
+  - Schema extensions: Create schema.py with COMPONENT_SCHEMA or COMPONENT_PIN_SCHEMA
 
 Platform-specific code should be added to the main libretiny component
 (__init__.py in esphome/components/libretiny/) rather than here.
