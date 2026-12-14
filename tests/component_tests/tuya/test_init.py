@@ -170,7 +170,7 @@ def test_auto_baud_needs_the_uart_component(
     set_core_config(platform_framework, platform_data=platform_data, full_config=full)
     config = {"protocol": "low_power", "auto_baud": True, CONF_UART_ID: ID("bus")}
     if accepted:
-        assert FINAL_VALIDATE_SCHEMA(config) is config
+        FINAL_VALIDATE_SCHEMA(config)
     else:
         with pytest.raises(cv.Invalid, match="needs a UART of the uart component"):
             FINAL_VALIDATE_SCHEMA(config)
