@@ -604,7 +604,10 @@ TEST_F(TuyaLowPowerSleep, VersionZeroKeptNetworkSleepsAgainAfterItsOwnWake) {
   // A timer wake reads the MCU state through datapoint 106; the write ends the consent
   this->tuya_.low_power_standby_resumed(true, false, true);
   this->step_(1100);
-  EXPECT_EQ(this->sent_(), (Frames{{0x12, 0x00}, {0x09, 0x6A, 0x01, 0x00, 0x01, 0x01}}));
+  EXPECT_EQ(this->sent_(), (Frames{{0x12, 0x00}}));
+  // The write keeps the gap after the direct CMD12
+  this->step_(1110);
+  EXPECT_EQ(this->sent_(), (Frames{{0x09, 0x6A, 0x01, 0x00, 0x01, 0x01}}));
   EXPECT_FALSE(this->host_.standby);
 
   // The MCU's wake line still ends a later consent
