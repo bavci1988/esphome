@@ -309,7 +309,7 @@ tuya:
     ("protocol", "valid"), [("low_power", True), ("standard", False)]
 )
 def test_refresh_requires_low_power(tmp_path: Path, protocol: str, valid: bool) -> None:
-    errors = _validation_errors(REFRESH_CONFIG + f"  protocol: {protocol}\n", tmp_path)
+    errors = validation_errors(REFRESH_CONFIG + f"  protocol: {protocol}\n", tmp_path)
     if valid:
         assert errors == []
     else:
