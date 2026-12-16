@@ -1,6 +1,5 @@
 #pragma once
 
-#include <bitset>
 #include <cinttypes>
 #include <memory>
 #include <vector>
@@ -9,15 +8,6 @@
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/frame_reader.h"
 #include "esphome/core/helpers.h"
-
-#ifdef USE_TUYA_LOW_POWER
-#include <initializer_list>
-#include "tuya_low_power.h"
-#include "tuya_low_power_host.h"
-#include "tuya_low_power_product.h"
-#include "tuya_low_power_standby_state.h"
-#include "tuya_low_power_wire_transactions.h"
-#endif  // USE_TUYA_LOW_POWER
 
 #ifdef USE_TIME
 #include "esphome/components/time/real_time_clock.h"
@@ -76,12 +66,8 @@ struct TuyaCommand {
   bool forced{false};  // a datapoint write that no newer write replaces
 };
 
-#ifdef USE_TUYA_LOW_POWER
-// A low_power datapoint write while it waits in the queue; a version-3 MCU gets it as CMD06
-constexpr auto LP_WRITE_CMD = static_cast<TuyaCommandType>(0x09);
-#endif
-// Size of the datapoint entry at the start of a report, 0 for one that handle_datapoints_ stops at
-size_t report_entry_size(const uint8_t *buffer, size_t len);
+size_t report_entry_size(const uint8_t *buffer, size_t len);  // Size of the first entry, 0 if parse_datapoints_ stops
+bool report_has_datapoint(const uint8_t *buffer, size_t len, uint8_t id);  // Published by parse_datapoints_
 
 #ifdef USE_TUYA_MCU_WATCHDOG
 namespace testing {
@@ -92,119 +78,33 @@ class TuyaResetTest;
 }  // namespace testing
 #endif
 
-/// Tuya MCU controller connected over UART (the standard Tuya serial protocol).
-class TuyaUART final : public Tuya, public uart::UARTDevice {
+/// The part of a Tuya MCU controller over UART that all its protocols share: reading frames and datapoint reports,
+/// sending frames, the command queue and the datapoint writes that wait in it.
+class TuyaUARTTransport : public Tuya, public uart::UARTDevice {
  public:
-  void setup() override;
-  void loop() override;
-  void dump_config() override;
-  void set_status_pin(InternalGPIOPin *status_pin) { this->status_pin_ = status_pin; }
-#ifdef USE_TUYA_LOW_POWER
-  void set_low_power() { this->low_power_ = true; }
-  void set_mcu_wake_pin(GPIOPin *pin) { this->mcu_wake_pin_ = pin; }
-  /// Called once after boot, when the MCU's state is known and it takes writes.
-  template<typename F> void add_on_mcu_ready_callback(F &&callback) {
-    this->mcu_ready_callback_.add(std::forward<F>(callback));
-  }
-  /// Connects the platform's power management; call before setup(). The calls below follow the contract in
-  /// tuya_low_power_host.h and run on the main loop thread.
-  void set_low_power_host(TuyaLowPowerHost *host) { this->lp_host_ = host; }
-  /// True when the module may enter standby now. Returns false once on purpose right after it sent CMD12/01. After
-  /// every false return, call low_power_standby_cancelled() and try again later.
-  bool low_power_prepare_for_standby();
-  /// The standby attempt was not made; tells the MCU that the module stays awake when it was told otherwise.
-  void low_power_standby_cancelled();
-  /// After a standby: expected_source is true when one of the configured wake sources woke the module, wake_gpio
-  /// when the MCU's wake line did. The platform clears its own standby request itself.
-  void low_power_standby_resumed(bool expected_source, bool wake_gpio);
-#endif  // USE_TUYA_LOW_POWER
-  void set_heartbeat(bool heartbeat) { this->heartbeat_ = heartbeat; }
-  void set_datapoint_ack(bool datapoint_ack) { this->datapoint_ack_ = datapoint_ack; }
-#ifdef USE_TUYA_MCU_WATCHDOG
-  void set_mcu_watchdog(uint8_t missed_heartbeats) { this->watchdog_missed_heartbeats_ = missed_heartbeats; }
-#endif
-#ifdef USE_TUYA_MCU_WATCHDOG_RESET
-  /// Time TX is held low to reset the MCU instead of a reboot.
-  void set_mcu_watchdog_reset(uint32_t reset_time) { this->watchdog_reset_time_ = reset_time; }
-#endif
-  TuyaInitState get_init_state();
+  TuyaInitState get_init_state() { return this->init_state_; }
 #ifdef USE_TIME
   void set_time_id(time::RealTimeClock *time_id) { this->time_id_ = time_id; }
-  void set_force_time_sync(bool force_time_sync) { this->force_time_sync_ = force_time_sync; }
 #endif
 
  protected:
-  void dump_mcu_config_();
+  /// write_cmd: the command of a datapoint write in the queue
+  explicit TuyaUARTTransport(TuyaCommandType write_cmd) : write_cmd_(write_cmd) {}
+  /// Reads the received bytes and hands each valid frame to handle_command()
+  void read_frames_();
   /// Returns false for a frame that fails the checksum
   bool handle_frame_(const uint8_t *frame, size_t len);
-  void handle_datapoints_(const uint8_t *buffer, size_t len, bool ack);
-
-  void handle_command_(uint8_t command, uint8_t version, const uint8_t *buffer, size_t len);
-#ifdef USE_TUYA_LOW_POWER
-  // Entry points called from the standard Tuya code paths in tuya_uart.cpp.
-  void setup_low_power_();
-  void loop_low_power_();
-  void handle_low_power_frame_(uint8_t command, uint8_t version, const uint8_t *buffer, size_t len);
-  void handle_low_power_command_(uint8_t command, uint8_t version, const uint8_t *data, size_t len);
-  void send_low_power_raw_command_(const TuyaCommand &command);
-  void send_low_power_direct_(uint8_t command, const uint8_t *data, size_t len);
-  // The list lives on the stack, so short replies need no heap
-  void send_low_power_direct_(uint8_t command, std::initializer_list<uint8_t> payload) {
-    this->send_low_power_direct_(command, payload.begin(), payload.size());
-  }
-  void send_low_power_time_(uint8_t command);
-  void send_low_power_network_();
-  void send_low_power_product_query_(bool direct_probe);
-  void poll_low_power_product_probe_();
-  void send_product_query_now_(bool direct_probe);
-  void begin_mcu_wake_pulse_();
-  bool mcu_wake_pulse_running_();
-  void poll_low_power_v3_status_();
-  void process_low_power_queue_();
-  void begin_low_power_product_retry_(uint32_t now);
-  void poll_low_power_product_recovery_();
-  void finish_low_power_sync_();
-  // The sleep handshake, in tuya_low_power_sleep.cpp
-  void setup_low_power_sleep_();
-  void poll_low_power_sleep_();
-  void on_low_power_rx_byte_();
-  void on_low_power_frame_(uint8_t command, const uint8_t *data, size_t len);
-  void stop_low_power_sleep_();
-  void preempt_low_power_sleep_();
-  bool low_power_network_held_() const;
-  void configure_low_power_wake_lines_();
-  void handle_low_power_sleep_request_(const uint8_t *data, size_t len);
-  void handle_low_power_v3_sleep_(const uint8_t *data, size_t len);
-  void poll_low_power_v3_sleep_();
-  const LogString *low_power_sleep_blocker_(bool in_frame_handler = false) const;
-  const LogString *low_power_link_blocker_(bool in_frame_handler = false) const;
-  void log_low_power_sleep_blocker_(const LogString *blocker);
-  const LogString *low_power_standby_blocker_() const;
-  void update_low_power_sleep_lock_();
-  bool flush_low_power_();
-  void fail_low_power_transport_(const LogString *reason);
-  uint8_t grant_low_power_sleep_(bool in_frame_handler);
-  void send_low_power_consent_(uint8_t command, uint8_t subcommand);
-  void poll_low_power_sleep_preflight_();
-  void cancel_low_power_preflight_(bool notify_mcu);
-  void poll_low_power_deferred_sleep_();
-  void cancel_low_power_standby_();
-  void send_low_power_awake_notification_();
-  void send_low_power_awake_frame_();
-#endif  // USE_TUYA_LOW_POWER
-  /// The command of a queued datapoint write
-  TuyaCommandType datapoint_write_cmd_() const {
-#ifdef USE_TUYA_LOW_POWER
-    if (this->low_power_)
-      return LP_WRITE_CMD;
-#endif
-    return TuyaCommandType::DATAPOINT_DELIVER;
-  }
-  void send_raw_command_(const TuyaCommand &command);
+  virtual void handle_command(uint8_t command, uint8_t version, const uint8_t *buffer, size_t len) = 0;
+  /// Publishes the datapoints of a report, up to the first one that cannot be parsed
+  void parse_datapoints_(const uint8_t *buffer, size_t len);
+  /// Called for each datapoint of a report right before its listeners
+  virtual void datapoint_reported(uint8_t datapoint_id) {}
+  virtual bool accepts_frame_version(uint8_t version) const { return true; }  // Else searched for frames inside
+  virtual void frame_received() {}  // Each frame, also one with a bad checksum
   void send_frame_(TuyaCommandType cmd, const uint8_t *payload, size_t len);
-  /// Whether the first queued command is written and waits for its reply or its second send
-  bool head_on_wire_() const;
-  void process_command_queue_();
+  /// Whether the first queued command is written and waits for its reply
+  virtual bool head_on_wire() const = 0;
+  virtual void process_command_queue() = 0;
   void send_command_(TuyaCommand command);
   void send_empty_command_(TuyaCommandType command);
   void send_datapoint_command(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data,
@@ -214,6 +114,52 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   bool datapoint_write_waits(uint8_t datapoint_id) const override;
   /// Sends the last value the MCU reported for this datapoint to its listeners again
   void republish_datapoint_(uint8_t datapoint_id);
+
+#ifdef USE_TIME
+  time::RealTimeClock *time_id_{nullptr};
+#endif
+  uint32_t last_command_timestamp_ = 0;
+  uint32_t last_rx_char_timestamp_ = 0;
+  std::unique_ptr<char[]> product_;
+  std::vector<TuyaCommand> command_queue_;
+  optional<TuyaCommandType> expected_response_{};
+  TuyaInitState init_state_ = TuyaInitState::INIT_HEARTBEAT;
+  const TuyaCommandType write_cmd_;
+  // Holds commands back while a received frame is handled
+  bool handling_frame_{false};
+  LengthFrameReader<MAX_FRAME_SIZE, TuyaFrame> reader_;
+};
+
+/// Tuya MCU controller connected over UART (the standard Tuya serial protocol).
+class TuyaUART final : public TuyaUARTTransport {
+ public:
+  TuyaUART() : TuyaUARTTransport(TuyaCommandType::DATAPOINT_DELIVER) {}
+  void setup() override;
+  void loop() override;
+  void dump_config() override;
+  void set_status_pin(InternalGPIOPin *status_pin) { this->status_pin_ = status_pin; }
+  void set_heartbeat(bool heartbeat) { this->heartbeat_ = heartbeat; }
+  void set_datapoint_ack(bool datapoint_ack) { this->datapoint_ack_ = datapoint_ack; }
+#ifdef USE_TUYA_MCU_WATCHDOG
+  void set_mcu_watchdog(uint8_t missed_heartbeats) { this->watchdog_missed_heartbeats_ = missed_heartbeats; }
+#endif
+#ifdef USE_TUYA_MCU_WATCHDOG_RESET
+  /// Time TX is held low to reset the MCU instead of a reboot.
+  void set_mcu_watchdog_reset(uint32_t reset_time) { this->watchdog_reset_time_ = reset_time; }
+#endif
+#ifdef USE_TIME
+  void set_force_time_sync(bool force_time_sync) { this->force_time_sync_ = force_time_sync; }
+#endif
+
+ protected:
+  void dump_mcu_config_();
+  void handle_datapoints_(const uint8_t *buffer, size_t len, bool ack);
+
+  void handle_command(uint8_t command, uint8_t version, const uint8_t *buffer, size_t len) override;
+  void send_raw_command_(const TuyaCommand &command);
+  /// Also while the command waits for its second send
+  bool head_on_wire() const override;
+  void process_command_queue() override;
   void set_status_pin_();
   void schedule_heartbeat_(uint32_t delay);
   void set_heartbeat_interval_(uint32_t interval);
@@ -257,64 +203,11 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   void check_force_time_sync_();
   void send_local_time_(bool periodic = false);
   void send_gmt_time_();
-  time::RealTimeClock *time_id_{nullptr};
   bool force_time_sync_{false};
   uint8_t last_force_time_sync_minute_{0xFF};  // 0xFF: no minute seen yet
   bool time_sync_callback_registered_{false};
   bool gmt_time_sync_callback_registered_{false};
 #endif
-#ifdef USE_TUYA_LOW_POWER
-  GPIOPin *mcu_wake_pin_{nullptr};
-  TuyaLowPowerSession lp_session_{};
-  TuyaLowPowerWireTransactions lp_wire_{};
-  TuyaLowPowerProductInfo lp_product_{};
-  CallbackManager<void()> mcu_ready_callback_{};
-  uint32_t lp_product_retry_at_{0};
-  uint32_t lp_product_probe_ms_{0};  // Last product query of a recovery
-  uint8_t lp_product_retries_{0};    // Fast CMD01 retries left before the slow ones
-  bool lp_product_retry_active_{false};
-  // The MCU frames with protocol version 3: status via CMD08/CMD07, writes via CMD06.
-  bool lp_v3_{false};
-  bool lp_v3_mode_acked_{false};
-  // The MCU sent a report nobody asked for: it pushes changes, so the status poll is not needed.
-  bool lp_v3_pushes_{false};
-  bool lp_v3_late_reply_{false};  // A CMD06/CMD08 was given up on: the next CMD07 may be its late answer
-  uint32_t lp_v3_last_poll_ms_{0};
-  uint32_t lp_mcu_wake_pulse_until_{0};
-  uint32_t lp_mcu_woken_ms_{0};  // End of the last wake pulse
-  uint32_t lp_mcu_heard_ms_{0};  // Last valid frame from the MCU
-  uint32_t lp_write_sent_ms_{0};
-  std::bitset<256> lp_unreported_writes_;  // Given up REPORT_TIMEOUT_MS after the last write was sent
-  enum class ProductProbe : uint8_t { PRODUCT_PROBE_NONE, PRODUCT_PROBE_QUEUED, PRODUCT_PROBE_DIRECT };
-  // A product query waiting for the wake pulse to end.
-  ProductProbe lp_probe_pending_{ProductProbe::PRODUCT_PROBE_NONE};
-  bool lp_mcu_wake_pulse_active_{false};
-  bool low_power_{false};
-  uint8_t lp_network_status_{0xFF};
-  int8_t lp_wake_input_{-1};  // wk in the host's pin numbering
-  TuyaLowPowerHost *lp_host_{nullptr};
-  // Why sleep was last refused, nullptr when allowed; logged when it changes
-  const LogString *lp_sleep_blocked_{nullptr};
-  uint32_t lp_wake_guard_ms_{0};  // A wake or a new network state; no sleep for LP_WAKE_GUARD_MS after it
-  uint32_t lp_cmd38_preflight_ms_{0};
-  uint32_t lp_cmd38_cooldown_ms_{0};  // Last busy answer for a cancelled preflight
-  uint32_t lp_cmd38_retry_ms_{0};     // Last deferred grant that had to stop the network services
-  uint32_t lp_v3_offer_ms_{0};
-  uint32_t lp_v3_idle_since_ms_{0};  // Last byte in either direction
-  TuyaLowPowerStandbyState lp_standby_{};
-  // Network services are being stopped before a sleep request is answered
-  bool lp_cmd38_pending_ : 1 {false};
-  // A version-0 MCU asked for sleep and was told busy; it does not ask again until its next activity
-  bool lp_cmd38_deferred_ : 1 {false};
-  bool lp_mcu_wake_fresh_ : 1 {false};  // The last wake pulse is not answered yet
-  bool lp_awake_notification_pending_ : 1 {false};
-  bool lp_v3_offer_pending_ : 1 {false};
-  bool lp_wake_lines_configured_ : 1 {false};
-  // The wake output belongs to the host, not to the configuration
-  bool lp_mcu_wake_from_host_ : 1 {false};
-  HighFrequencyLoopRequester lp_high_freq_;  // While a wake pulse runs, so it ends on time
-#endif                                       // USE_TUYA_LOW_POWER
-  TuyaInitState init_state_ = TuyaInitState::INIT_HEARTBEAT;
   bool init_failed_{false};
   bool init_failure_logged_{false};
   uint8_t datapoint_query_misses_{0};                                // unanswered datapoint queries since the MCU start
@@ -329,24 +222,16 @@ class TuyaUART final : public Tuya, public uart::UARTDevice {
   InternalGPIOPin *status_pin_{nullptr};
   int status_pin_reported_ = -1;
   int reset_pin_reported_ = -1;
-  uint32_t last_command_timestamp_ = 0;
-  uint32_t last_rx_char_timestamp_ = 0;
   uint32_t last_heartbeat_timestamp_ = 0;
-  std::unique_ptr<char[]> product_;
-  std::vector<TuyaCommand> command_queue_;
   // datapoint ids of the reports to acknowledge; keeps its memory, an acknowledgement allocates nothing
   std::vector<uint8_t> pending_acks_;
   bool ack_drop_logged_{false};
-  optional<TuyaCommandType> expected_response_{};
   uint8_t wifi_status_ = -1;
   bool product_invalid_{false};
-  // Holds commands back while a received frame is handled
-  bool handling_frame_{false};
   bool working_mode_received_{false};
   bool resent_{false};
   bool heartbeat_{true};
   bool datapoint_ack_{false};
-  LengthFrameReader<MAX_FRAME_SIZE, TuyaFrame> reader_;
 };
 
 }  // namespace esphome::tuya

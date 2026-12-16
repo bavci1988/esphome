@@ -1,8 +1,3 @@
-// The frame tests need the low_power protocol, also in clang-tidy builds whose defines.h leaves it out
-#ifndef USE_TUYA_LOW_POWER
-#define USE_TUYA_LOW_POWER
-#endif
-
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -12,12 +7,12 @@
 #include <thread>
 #include <vector>
 
-#include "esphome/components/tuya/tuya_uart.h"
+#include "esphome/components/tuya/tuya_low_power_uart.h"
 #include "esphome/components/uart/uart_component.h"
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 
-// Drives whole frames through TuyaUART with the low_power protocol: handshake, write queue and recovery.
+// Drives whole frames through TuyaLowPowerUART with the low_power protocol: handshake, write queue and recovery.
 namespace esphome::tuya::testing {
 
 namespace {
@@ -95,15 +90,14 @@ class TuyaLowPowerFrames : public ::testing::Test {
  protected:
   void SetUp() override {
     this->tuya_.set_uart_parent(&this->uart_);
-    this->tuya_.set_low_power();
     this->tuya_.add_on_mcu_ready_callback([this]() { this->ready_count_++; });
     this->step_(0);
     this->tuya_.setup();
   }
 
-  // The network status interval (id 1) must not outlive this TuyaUART into a later test
+  // The network status interval (id 0) must not outlive this TuyaLowPowerUART into a later test
   void TearDown() override {
-    App.scheduler.cancel_interval(&this->tuya_, uint32_t{1});
+    App.scheduler.cancel_interval(&this->tuya_, uint32_t{0});
     App.scheduler.call(millis());
   }
 
@@ -195,7 +189,7 @@ class TuyaLowPowerFrames : public ::testing::Test {
   }
 
   MockUART uart_;
-  TuyaUART tuya_;
+  TuyaLowPowerUART tuya_;
   int ready_count_{0};
 };
 
@@ -299,6 +293,7 @@ TEST_F(TuyaLowPowerFrames, VersionZeroRecoversAfterAckTimeout) {
   // No ACK: after the timeout the module asks for the product info directly, 500 ms later
   this->step_(110 + 1500);
   EXPECT_TRUE(this->uart_.sent().empty());
+  EXPECT_TRUE(this->tuya_.status_has_warning());
   this->step_(110 + 1500 + 500);
   sent = this->uart_.sent();
   ASSERT_EQ(sent.size(), 1u);
@@ -312,6 +307,7 @@ TEST_F(TuyaLowPowerFrames, VersionZeroRecoversAfterAckTimeout) {
   EXPECT_EQ(sent[0].command, 0x02);
   this->receive_(2300, {0x00, 0x02, {}});
   EXPECT_TRUE(this->uart_.sent().empty());
+  EXPECT_TRUE(this->tuya_.status_has_warning());  // Until the full status is in
 
   // The full status follows as CMD05 reports; the MCU is ready once they have been quiet for 500 ms
   this->receive_(2400, {0x00, 0x05, {0x01, 0x01, 0x00, 0x01, 0x01}});
@@ -320,6 +316,37 @@ TEST_F(TuyaLowPowerFrames, VersionZeroRecoversAfterAckTimeout) {
   EXPECT_EQ(this->ready_count_, 0);
   this->step_(2900);
   EXPECT_EQ(this->ready_count_, 1);
+  EXPECT_FALSE(this->tuya_.status_has_warning());
+}
+
+TEST_F(TuyaLowPowerFrames, VersionThreeWriteIsAnsweredOnlyByAReportOfItsDatapoint) {
+  this->synchronize_v3_();
+  this->tuya_.set_boolean_datapoint_value(1, true);
+  this->step_(900);
+  auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x06);
+  this->tuya_.set_integer_datapoint_value(2, 7);
+  // The MCU pushes a change of another datapoint: the write still waits for its answer, so the next one waits too
+  this->receive_(950, {0x03, 0x07, {0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x09}});
+  this->step_(1500);
+  EXPECT_TRUE(this->uart_.sent().empty());
+  this->receive_(1600, {0x03, 0x07, {0x01, 0x01, 0x00, 0x01, 0x01}});
+  this->step_(2200);
+  sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x06);
+  EXPECT_EQ(sent[0].payload[0], 0x02);
+}
+
+// A frame of another version is rejected, so a real frame inside it is still found
+TEST_F(TuyaLowPowerFrames, FrameOfAnotherVersionIsSearchedForFrames) {
+  this->uart_.sent();
+  this->receive_(100, {0x01, 0x05, encode({0x00, 0x01, bytes(R"({"p":"abcdefgh","v":"1.0.0"})")})});
+  this->step_(110);
+  const auto sent = this->uart_.sent();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].command, 0x02);
 }
 
 TEST_F(TuyaLowPowerFrames, VersionZeroAcksOnlyValidReports) {
@@ -931,6 +958,34 @@ TEST_F(TuyaLowPowerFrames, VersionZeroWriteTheMcuNeverReportsStopsWaiting) {
   this->tuya_.set_boolean_datapoint_value(1, false);
   this->step_(1400 + 12010);
   EXPECT_TRUE(this->uart_.sent().empty());
+}
+
+TEST_F(TuyaLowPowerFrames, VersionZeroUnreportedWriteOfAnMcuOutOfSyncWaitsForTheResync) {
+  this->handshake_(0);
+  this->uart_.sent();
+  this->receive_(200, {0x00, 0x02, {}});
+  this->receive_(300, {0x00, 0x05, {0x01, 0x01, 0x00, 0x01, 0x00}});
+  this->step_(800);
+  this->uart_.sent();
+  this->tuya_.set_boolean_datapoint_value(1, true);
+  this->step_(1400);
+  ASSERT_EQ(this->uart_.sent().size(), 1u);
+  int published = 0;
+  this->tuya_.register_listener(1, [&published](const TuyaDatapoint &) { published++; });
+  published = 0;  // Registering publishes the known value
+  // The write went out at loop time 800. No ACK: the module is out of sync when its report time is over
+  for (uint32_t now = 2000; now <= 800 + 12000; now += 1000)
+    this->step_(now);
+  EXPECT_EQ(published, 0);
+  // The MCU is back, and its status has no report of the write: the entities go back to off
+  this->uart_.sent();
+  this->receive_(13000, {0x00, 0x01, bytes(R"({"p":"abcdefgh","v":"1.0.0"})")});
+  this->step_(13010);
+  this->receive_(13100, {0x00, 0x02, {}});
+  this->receive_(13200, {0x00, 0x05, {0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x05}});
+  this->step_(13700);
+  this->step_(13710);
+  EXPECT_EQ(published, 1);
 }
 
 TEST_F(TuyaLowPowerFrames, VersionZeroReportOfAnotherWriteKeepsAnUnreportedWriteWaiting) {
