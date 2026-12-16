@@ -74,7 +74,7 @@ TUYA_LOW_POWER_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(TuyaHost),
         cv.GenerateID(CONF_UART_STANDBY_ID): cv.declare_id(StandbyUART),
-        cv.Required(CONF_TUYA_ID): cv.use_id(tuya.TuyaUART),
+        cv.Required(CONF_TUYA_ID): cv.use_id(tuya.TuyaLowPowerUART),
         cv.Required(CONF_UART_ID): cv.use_id(uart.UARTComponent),
     }
 )

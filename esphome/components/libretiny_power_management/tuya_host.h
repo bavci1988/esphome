@@ -5,7 +5,7 @@
 #if defined(USE_LIBRETINY_POWER_MANAGEMENT) && defined(USE_LIBRETINY_POWER_MANAGEMENT_TUYA)
 
 #include "esphome/components/libretiny/gpio_arduino.h"
-#include "esphome/components/tuya/tuya_uart.h"
+#include "esphome/components/tuya/tuya_low_power_uart.h"
 #include "esphome/components/uart/uart_component_libretiny.h"
 #include "esphome/core/component.h"
 #include "esphome/core/log.h"
@@ -22,7 +22,7 @@ namespace esphome::libretiny_power_management {
 /// line.
 class TuyaHost final : public Component, public tuya::TuyaLowPowerHost, public StandbyParticipant {
  public:
-  TuyaHost(tuya::TuyaUART *tuya, uart::LibreTinyUARTComponent *uart) : tuya_(tuya), uart_(uart) {
+  TuyaHost(tuya::TuyaLowPowerUART *tuya, uart::LibreTinyUARTComponent *uart) : tuya_(tuya), uart_(uart) {
     // With a host, the MCU decides when the module may sleep: no standby until it is in sync
     standby_policy().require_external_mcu(true);
   }
@@ -69,7 +69,7 @@ class TuyaHost final : public Component, public tuya::TuyaLowPowerHost, public S
   void set_mcu_rx_(bool enable);
   void set_mcu_rx_isr_(bool enable);
 
-  tuya::TuyaUART *tuya_;
+  tuya::TuyaLowPowerUART *tuya_;
   uart::LibreTinyUARTComponent *uart_;
   StandbyController *controller_{nullptr};
   libretiny::ArduinoInternalGPIOPin wake_in_;
@@ -82,15 +82,6 @@ class TuyaHost final : public Component, public tuya::TuyaLowPowerHost, public S
   bool mcu_wake_created_{false};
   bool registered_{false};
   volatile bool rx_off_{false};
-};
-
-#else
-
-/// Stands in when the hub does not run protocol low_power, so the log says why the MCU cannot decide.
-class TuyaHost final : public Component {
- public:
-  TuyaHost(tuya::TuyaUART * /*tuya*/, uart::LibreTinyUARTComponent * /*uart*/) {}
-  void setup() override { this->mark_failed(LOG_STR("The tuya hub needs protocol: low_power")); }
 };
 
 #endif  // USE_TUYA_LOW_POWER
