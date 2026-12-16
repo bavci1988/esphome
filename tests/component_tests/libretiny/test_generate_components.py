@@ -32,7 +32,9 @@ def generator(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.delitem(
         sys.modules, "esphome.components.libretiny.generate_components", raising=False
     )
-    return importlib.import_module("esphome.components.libretiny.generate_components")
+    module = importlib.import_module("esphome.components.libretiny.generate_components")
+    monkeypatch.setitem(module.COMPONENT_MANUFACTURER, "family", "Family")
+    return module
 
 
 def _generate(
