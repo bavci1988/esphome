@@ -2,7 +2,7 @@
 
 #ifdef USE_TUYA_LOW_POWER
 
-#include "tuya_uart.h"
+#include "tuya_low_power_uart.h"
 
 #include "esphome/core/application.h"
 #include "esphome/core/log.h"
@@ -20,7 +20,7 @@ static constexpr uint32_t LP_UPDATE_PACKET_TIMEOUT_MS = 2000;
 static constexpr uint8_t LP_UPDATE_PACKET_RETRIES = 3;
 static constexpr uint32_t LP_UPDATE_INSTALL_MS = 10000;
 
-bool TuyaUART::low_power_update_mcu(const uint8_t *image, size_t size) {
+bool TuyaLowPowerUART::low_power_update_mcu(const uint8_t *image, size_t size) {
   if (!this->lp_session_.has_product() || image == nullptr || size == 0 || size > UINT32_MAX) {
     ESP_LOGW(LP_TAG, "MCU update: MCU not identified yet or no image");
     return false;
@@ -44,7 +44,7 @@ bool TuyaUART::low_power_update_mcu(const uint8_t *image, size_t size) {
   return true;
 }
 
-void TuyaUART::fail_low_power_mcu_update_(const LogString *reason) {
+void TuyaLowPowerUART::fail_low_power_mcu_update_(const LogString *reason) {
   // The MCU installs nothing without a complete image with a valid sum; it keeps running its firmware
   ESP_LOGE(LP_TAG, "MCU update failed at %u of %u bytes: %s; the MCU keeps its firmware",
            static_cast<unsigned>(this->lp_update_offset_), static_cast<unsigned>(this->lp_update_size_),
@@ -53,7 +53,7 @@ void TuyaUART::fail_low_power_mcu_update_(const LogString *reason) {
   this->update_low_power_sleep_lock_();
 }
 
-void TuyaUART::send_low_power_update_packet_() {
+void TuyaLowPowerUART::send_low_power_update_packet_() {
   const uint32_t offset = this->lp_update_offset_;
   const uint32_t rest = this->lp_update_size_ - offset;
   this->lp_update_chunk_ = rest < this->lp_update_packet_ ? rest : this->lp_update_packet_;
@@ -65,7 +65,7 @@ void TuyaUART::send_low_power_update_packet_() {
   this->lp_update_ = this->lp_update_chunk_ == 0 ? McuUpdate::MCU_UPDATE_FINAL_SENT : McuUpdate::MCU_UPDATE_PACKET_SENT;
 }
 
-void TuyaUART::poll_low_power_mcu_update_() {
+void TuyaLowPowerUART::poll_low_power_mcu_update_() {
   const uint32_t now = App.get_loop_component_start_time();
   const uint32_t elapsed = now - this->lp_update_sent_ms_;
   switch (this->lp_update_) {
@@ -121,7 +121,7 @@ void TuyaUART::poll_low_power_mcu_update_() {
   }
 }
 
-bool TuyaUART::handle_low_power_mcu_update_(uint8_t command, const uint8_t *data, size_t len) {
+bool TuyaLowPowerUART::handle_low_power_mcu_update_(uint8_t command, const uint8_t *data, size_t len) {
   if (this->lp_update_ == McuUpdate::MCU_UPDATE_START_SENT && command == (this->lp_v3_ ? 0x0A : 0x0D)) {
     // Packet size: 0 = 256, 1 = 512, 2 = 1024 bytes
     const uint8_t code = len >= 1 && data[0] <= 2 ? data[0] : 0;
