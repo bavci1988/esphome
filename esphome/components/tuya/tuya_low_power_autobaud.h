@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "tuya_low_power_product.h"
+#include "tuya_low_power.h"
 
 namespace esphome::tuya {
 

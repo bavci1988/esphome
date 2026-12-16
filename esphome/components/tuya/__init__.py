@@ -1,4 +1,4 @@
-from esphome import automation, final_validate as fv, pins
+from esphome import automation, pins
 from esphome.automation import parent_ref
 import esphome.codegen as cg
 from esphome.components import time, uart
@@ -15,6 +15,7 @@ from esphome.const import (
 )
 from esphome.core import CORE, AutoLoad, CoroPriority, coroutine_with_priority
 from esphome.cpp_generator import MockObj
+import esphome.final_validate as fv
 from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
 from esphome.types import ConfigType
 
@@ -49,7 +50,9 @@ ACTION_RESET = "reset"
 tuya_ns = cg.esphome_ns.namespace("tuya")
 TuyaDatapointType = tuya_ns.enum("TuyaDatapointType", is_class=True)
 Tuya = tuya_ns.class_("Tuya", cg.Component)
-TuyaUART = tuya_ns.class_("TuyaUART", Tuya, uart.UARTDevice)
+TuyaUARTTransport = tuya_ns.class_("TuyaUARTTransport", Tuya, uart.UARTDevice)
+TuyaUART = tuya_ns.class_("TuyaUART", TuyaUARTTransport)
+TuyaLowPowerUART = tuya_ns.class_("TuyaLowPowerUART", TuyaUARTTransport)
 
 TuyaDatapoint = tuya_ns.struct("TuyaDatapoint")
 
@@ -99,31 +102,16 @@ def _validate_time_options(config: ConfigType) -> ConfigType:
             f"{CONF_FORCE_TIME_SYNC} requires {CONF_TIME_ID}",
             path=[CONF_FORCE_TIME_SYNC],
         )
-    if config[CONF_PROTOCOL] == PROTOCOL_LOW_POWER:
-        # The MCU starts each exchange: the module asks for nothing and acknowledges reports itself
-        for key, default in (
-            (CONF_FORCE_TIME_SYNC, False),
-            (CONF_STATUS_PIN, None),
-            (CONF_HEARTBEAT, True),
-            (CONF_DATAPOINT_ACK, False),
-            (CONF_MCU_WATCHDOG, None),
-        ):
-            if config.get(key, default) != default:
-                raise cv.Invalid(f"{key} is unsupported for low_power", path=[key])
-    for key in (CONF_MCU_WAKE_PIN, CONF_ON_MCU_READY):
-        if key in config and config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
-            raise cv.Invalid(f"{key} requires protocol: low_power", path=[key])
-    if config[CONF_AUTO_BAUD]:
-        if config[CONF_PROTOCOL] != PROTOCOL_LOW_POWER:
-            raise cv.Invalid(
-                f"{CONF_AUTO_BAUD} requires protocol: low_power", path=[CONF_AUTO_BAUD]
-            )
-        # Changing the rate at run time needs UARTComponent::load_settings()
-        if not (CORE.is_esp8266 or CORE.is_esp32):
-            raise cv.Invalid(
-                f"{CONF_AUTO_BAUD} is only supported on ESP8266 and ESP32",
-                path=[CONF_AUTO_BAUD],
-            )
+    return config
+
+
+def _validate_auto_baud(config: ConfigType) -> ConfigType:
+    # Changing the rate at run time needs UARTComponent::load_settings()
+    if config[CONF_AUTO_BAUD] and not (CORE.is_esp8266 or CORE.is_esp32):
+        raise cv.Invalid(
+            f"{CONF_AUTO_BAUD} is only supported on ESP8266 and ESP32",
+            path=[CONF_AUTO_BAUD],
+        )
     return config
 
 
@@ -173,26 +161,42 @@ TUYA_SCHEMA = cv.Schema(
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
-UART_SCHEMA = cv.All(
-    TUYA_SCHEMA.extend(
-        {
-            cv.GenerateID(): cv.declare_id(TuyaUART),
-            cv.Optional(CONF_PROTOCOL, default="standard"): cv.one_of(
-                "standard", PROTOCOL_LOW_POWER, lower=True
+UART_BASE_SCHEMA = TUYA_SCHEMA.extend(
+    {cv.Optional(CONF_TIME_ID): cv.use_id(time.RealTimeClock)}
+).extend(uart.UART_DEVICE_SCHEMA)
+
+UART_SCHEMA = cv.typed_schema(
+    {
+        "standard": cv.All(
+            UART_BASE_SCHEMA.extend(
+                {
+                    cv.GenerateID(): cv.declare_id(TuyaUART),
+                    cv.Optional(CONF_FORCE_TIME_SYNC, default=False): cv.boolean,
+                    cv.Optional(CONF_STATUS_PIN): pins.gpio_output_pin_schema,
+                    cv.Optional(CONF_HEARTBEAT, default=True): cv.boolean,
+                    cv.Optional(CONF_DATAPOINT_ACK, default=False): cv.boolean,
+                    cv.Optional(CONF_MCU_WATCHDOG): MCU_WATCHDOG_SCHEMA,
+                }
             ),
-            cv.Optional(CONF_AUTO_BAUD, default=False): cv.boolean,
-            cv.Optional(CONF_MCU_WAKE_PIN): pins.gpio_output_pin_schema,
-            cv.Optional(CONF_ON_MCU_READY): automation.validate_automation({}),
-            cv.Optional(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
-            cv.Optional(CONF_FORCE_TIME_SYNC, default=False): cv.boolean,
-            cv.Optional(CONF_STATUS_PIN): pins.gpio_output_pin_schema,
-            cv.Optional(CONF_HEARTBEAT, default=True): cv.boolean,
-            cv.Optional(CONF_DATAPOINT_ACK, default=False): cv.boolean,
-            cv.Optional(CONF_MCU_WATCHDOG): MCU_WATCHDOG_SCHEMA,
-        }
-    ).extend(uart.UART_DEVICE_SCHEMA),
-    _validate_time_options,
-    _validate_heartbeat,
+            _validate_time_options,
+            _validate_heartbeat,
+        ),
+        # The MCU starts each exchange: the module asks for nothing and acknowledges reports itself
+        PROTOCOL_LOW_POWER: cv.All(
+            UART_BASE_SCHEMA.extend(
+                {
+                    cv.GenerateID(): cv.declare_id(TuyaLowPowerUART),
+                    cv.Optional(CONF_AUTO_BAUD, default=False): cv.boolean,
+                    cv.Optional(CONF_MCU_WAKE_PIN): pins.gpio_output_pin_schema,
+                    cv.Optional(CONF_ON_MCU_READY): automation.validate_automation({}),
+                }
+            ),
+            _validate_auto_baud,
+        ),
+    },
+    key=CONF_PROTOCOL,
+    default_type="standard",
+    lower=True,
 )
 
 
@@ -215,7 +219,7 @@ def _final_validate(config: ConfigType | AutoLoad) -> None:
     bus = fv.get_declaring_config(config[CONF_UART_ID])
     # On ESP32 the rate is changed in place, which only the uart component's own UART can do
     if (
-        config[CONF_AUTO_BAUD]
+        config.get(CONF_AUTO_BAUD)
         and CORE.is_esp32
         and not bus[CONF_ID].type.inherits_from(uart.IDFUARTComponent)
     ):
@@ -264,21 +268,19 @@ async def to_code(config: ConfigType | AutoLoad) -> None:
 
     var = await uart.new_uart_component(config)
     if config[CONF_PROTOCOL] == PROTOCOL_LOW_POWER:
-        # Standard Tuya builds must not carry the low-power driver code or state.
         cg.add_define("USE_TUYA_LOW_POWER")
-        cg.add(var.set_low_power())
         await cg.add_pin(var.set_mcu_wake_pin, config.get(CONF_MCU_WAKE_PIN))
         if config[CONF_AUTO_BAUD]:
             cg.add_define("USE_TUYA_LOW_POWER_AUTO_BAUD")
             cg.add(var.enable_auto_baud())
     if (time_id := config.get(CONF_TIME_ID)) is not None:
         await cg.add_variable(var.set_time_id, time_id)
-        if config[CONF_FORCE_TIME_SYNC]:
+        if config.get(CONF_FORCE_TIME_SYNC):
             cg.add(var.set_force_time_sync(True))
     await cg.add_pin(var.set_status_pin, config.get(CONF_STATUS_PIN))
-    if not config[CONF_HEARTBEAT]:
+    if not config.get(CONF_HEARTBEAT, True):
         cg.add(var.set_heartbeat(False))
-    if config[CONF_DATAPOINT_ACK]:
+    if config.get(CONF_DATAPOINT_ACK):
         cg.add(var.set_datapoint_ack(True))
     if watchdog := config.get(CONF_MCU_WATCHDOG):
         cg.add_define("USE_TUYA_MCU_WATCHDOG")
