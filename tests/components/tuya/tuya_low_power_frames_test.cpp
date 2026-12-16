@@ -925,6 +925,25 @@ TEST_F(TuyaLowPowerFrames, VersionZeroRefreshSetsDatapoint106) {
   EXPECT_EQ(sent[0].payload, (std::vector<uint8_t>{106, 0x01, 0x00, 0x01, 0x01}));
 }
 
+TEST_F(TuyaLowPowerFrames, VersionZeroRefreshIsNotRestored) {
+  this->handshake_(0);
+  this->receive_(200, {0x00, 0x02, {}});
+  this->receive_(300, {0x00, 0x05, {106, 0x01, 0x00, 0x01, 0x00}});
+  this->step_(800);
+  this->uart_.sent();
+  int published = 0;
+  this->tuya_.register_listener(106, [&published](const TuyaDatapoint &) { published++; });
+  published = 0;  // Registering publishes the known value
+  EXPECT_TRUE(this->tuya_.request_low_power_refresh());
+  this->step_(1400);
+  this->receive_(1500, {0x00, 0x09, {}});
+  this->receive_(1600, {0x00, 0x05, {0x01, 0x01, 0x00, 0x01, 0x00}});
+  // DP106 is only a trigger the MCU never reports: no value is restored for it
+  this->step_(1400 + TuyaLowPowerSession::REPORT_TIMEOUT_MS);
+  this->step_(1500 + TuyaLowPowerSession::REPORT_TIMEOUT_MS);
+  EXPECT_EQ(published, 0);
+}
+
 TEST_F(TuyaLowPowerSleep, VersionZeroSleepWindowOnRefusesSleep) {
   this->sync_version_zero_(V0_SLEEP_PRODUCT);
   this->receive_(5500, {0x00, 0x05, {101, 0x01, 0x00, 0x01, 0x01}});
