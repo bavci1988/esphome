@@ -19,15 +19,11 @@ namespace esphome::tuya {
 
 ESPHOME_LOG_TAG(TAG, "tuya");
 ESPHOME_LOG_TAG(LP_TAG, "tuya.low_power");
-// A version-3 MCU (firmware 1.0.9) reports changes made at the device only when asked.
-static constexpr uint32_t LP_V3_STATUS_POLL_MS = 60000;
-// Until its first report, the status query of a version-3 MCU is repeated when the answer was lost.
-static constexpr uint32_t LP_V3_STATUS_RETRY_MS = 3000;
-// A CMD07 this long after a CMD06/CMD08 given up on is not its late answer but a report of the MCU's own.
-static constexpr uint32_t LP_V3_LATE_REPLY_MS = 10000;
+static constexpr uint32_t LP_V3_STATUS_POLL_MS = 60000;  // Firmware 1.0.9 reports device changes only when asked
+static constexpr uint32_t LP_V3_STATUS_RETRY_MS = 3000;  // Repeats a lost status query until the first report
+static constexpr uint32_t LP_V3_LATE_REPLY_MS = 10000;   // Later, a CMD07 is the MCU's own report, not a late answer
 static constexpr uint32_t LP_COMMAND_DELAY_MS = 10;
-// The MCU sleeps within a second of its last byte; after this long without one it is woken before a command.
-static constexpr uint32_t LP_MCU_SILENT_MS = 200;
+static constexpr uint32_t LP_MCU_SILENT_MS = 200;  // The MCU sleeps soon after its last byte: woken before a command
 static constexpr uint32_t LP_MCU_WAKE_REPORTS_MS = 1000;
 // After a malformed product info or a lost answer: 5 retries 500 ms apart, then one every 30 s.
 static constexpr uint32_t LP_PRODUCT_RETRY_MS = 500;
@@ -37,8 +33,7 @@ static constexpr uint32_t LP_PRODUCT_SLOW_RETRY_MS = 30000;
 static constexpr uint32_t LP_NETWORK_STATUS_INTERVAL_ID = 0;
 
 static bool is_low_power_write(const TuyaCommand &command) { return command.cmd == LP_WRITE_CMD; }
-// The network state (CMD02), queued so it does not cross a write
-static constexpr auto LP_NETWORK_CMD = static_cast<TuyaCommandType>(0x02);
+static constexpr auto LP_NETWORK_CMD = static_cast<TuyaCommandType>(0x02);  // Queued, so it does not cross a write
 
 // A datapoint list the decoder takes whole; a boolean is 0 or 1.
 static bool valid_datapoints(const uint8_t *data, size_t len) {
@@ -132,7 +127,7 @@ void TuyaLowPowerUART::loop() {
       this->lp_session_.command_timeout();
       this->lp_wire_.transport_fault();
       this->lp_network_status_ = 0xFF;
-      ESP_LOGE(LP_TAG, "MCU UART unhealthy: MCU transactions cancelled until recovery");
+      this->status_set_warning(LOG_STR("MCU UART unhealthy"));
     }
     // Once the UART is back, the product query restores the MCU link.
     this->begin_low_power_product_retry_(App.get_loop_component_start_time());
@@ -143,8 +138,9 @@ void TuyaLowPowerUART::loop() {
     return;
   this->poll_low_power_product_recovery_();
   // The state counts as known only once the command that asked for it (CMD02) has its ACK too
-  const auto event = this->lp_wire_.active() ? TuyaLowPowerSession::Event::EVENT_NONE
-                                             : this->lp_session_.update(App.get_loop_component_start_time());
+  const auto event = this->lp_wire_.active() || this->reader_.receiving()
+                         ? TuyaLowPowerSession::Event::EVENT_NONE
+                         : this->lp_session_.update(App.get_loop_component_start_time());
   switch (event) {
     case TuyaLowPowerSession::Event::EVENT_SYNCHRONIZED:
       this->lp_standby_.recovered();  // Every fault that starts a recovery also ends the synchronization
@@ -244,12 +240,11 @@ void TuyaLowPowerUART::send_low_power_raw_command_(const TuyaCommand &command) {
     }
     this->expected_response_ = command.cmd;
   }
-  // CMD02 0x04 asks a version-0 MCU for its full status, CMD08 a version-3 MCU that is not synchronized yet
-  if ((cmd == 0x02 && command.payload.size() == 1 && command.payload[0] == 0x04 && !this->lp_v3_) ||
-      (cmd == 0x08 && !this->lp_session_.synchronized()))
-    this->lp_session_.begin_full_status(now);
+  // CMD02 0x04 asks a version-0 MCU for its full status, CMD08 a version-3 MCU; writes wait until it is over
+  if ((cmd == 0x02 && command.payload.size() == 1 && command.payload[0] == 0x04 && !this->lp_v3_) || cmd == 0x08)
+    this->lp_session_.begin_full_status(now, cmd == 0x08);
   if ((cmd == 0x06 || cmd == 0x08) && this->lp_v3_)
-    this->lp_v3_last_poll_ms_ = now;  // The CMD07 it causes is a reply, not a report of its own.
+    this->lp_v3_last_query_ms_ = now;  // The CMD07 it causes is a reply, not a report of its own.
   if (cmd == 0x09)
     this->lp_session_.begin_write(now);
   ESP_LOGV(LP_TAG, "Sending MCU CMD=0x%02X len=%u", cmd, static_cast<unsigned>(command.payload.size()));
@@ -264,7 +259,7 @@ void TuyaLowPowerUART::begin_mcu_wake_pulse_() {
   this->lp_mcu_wake_pulse_until_ = millis() + this->lp_product_.mcu_wake_pulse_ms;
   this->lp_mcu_wake_pulse_active_ = true;
   // The CMD07 that answers the pulse is not a report the MCU sent on its own
-  this->lp_v3_last_poll_ms_ = App.get_loop_component_start_time();
+  this->lp_v3_last_query_ms_ = App.get_loop_component_start_time();
   this->lp_high_freq_.start();
 }
 
@@ -277,8 +272,7 @@ bool TuyaLowPowerUART::mcu_wake_pulse_running_() {
   this->mcu_wake_pin_->digital_write(false);
   this->lp_mcu_wake_pulse_active_ = false;
   this->lp_high_freq_.stop();
-  // Counted from the end of the pulse, so the command goes out before the MCU falls asleep again.
-  this->lp_mcu_woken_ms_ = millis();
+  this->lp_mcu_woken_ms_ = millis();  // From the end of the pulse, so the command beats the MCU's next sleep
   this->lp_mcu_wake_fresh_ = true;
   if (this->lp_awake_notification_pending_) {
     this->lp_awake_notification_pending_ = false;
@@ -287,8 +281,7 @@ bool TuyaLowPowerUART::mcu_wake_pulse_running_() {
   return false;
 }
 
-// direct_probe sends CMD01 at once, outside the quarantined queue, for a retry.
-void TuyaLowPowerUART::send_low_power_product_query_(bool direct_probe) {
+void TuyaLowPowerUART::send_low_power_product_query_(bool direct_probe) {  // direct_probe: CMD01 outside the queue
   if (this->mcu_wake_pin_ == nullptr) {
     this->send_product_query_now_(direct_probe);
     return;
@@ -549,7 +542,8 @@ void TuyaLowPowerUART::finish_low_power_sync_() {
     return;
   this->init_state_ = TuyaInitState::INIT_DONE;
   this->mark_initialized_();
-  this->mcu_ready_callback_.call();  // Once: init_state_ stays INIT_DONE
+  if (!std::exchange(this->lp_mcu_ready_, true))
+    this->mcu_ready_callback_.call();  // Once per boot
   ESP_LOGI(LP_TAG, "MCU status synchronized");
   this->dump_mcu_config_();
 }
@@ -572,6 +566,7 @@ void TuyaLowPowerUART::handle_low_power_command_(uint8_t command, uint8_t versio
         // Its sleep mode may have changed, as an HC32 computes it from its sleep window
         this->lp_sleep_window_.mcu_restarted();
         this->begin_low_power_product_retry_(App.get_loop_component_start_time());
+        this->init_state_ = TuyaInitState::INIT_DATAPOINT;  // Its children are set up again after the resync
         this->send_low_power_network_();
         this->send_empty_command_(static_cast<TuyaCommandType>(0x13));
       }
@@ -625,7 +620,7 @@ void TuyaLowPowerUART::handle_low_power_command_(uint8_t command, uint8_t versio
         if (this->lp_network_status_ != 0xFF)
           this->send_low_power_direct_(0x03, {this->lp_network_status_});
         ESP_LOGD(LP_TAG, "Querying MCU status with CMD08");
-        this->lp_v3_last_poll_ms_ = App.get_loop_component_start_time();
+        this->lp_v3_last_poll_ms_ = this->lp_v3_last_query_ms_ = App.get_loop_component_start_time();
         this->lp_session_.begin_full_status(this->lp_v3_last_poll_ms_);
         this->send_low_power_direct_(0x08, {});
       }
@@ -642,9 +637,9 @@ void TuyaLowPowerUART::handle_low_power_command_(uint8_t command, uint8_t versio
       const uint32_t now = App.get_loop_component_start_time();
       this->lp_session_.observe_report(now);
       // The late answer to a CMD06/CMD08 given up on; the flag ends with the next CMD07 either way
-      if (std::exchange(this->lp_v3_late_reply_, false) && now - this->lp_v3_last_poll_ms_ < LP_V3_LATE_REPLY_MS) {
-        this->lp_v3_last_poll_ms_ = now;
-      } else if (!this->lp_v3_pushes_ && this->lp_session_.synchronized() && now - this->lp_v3_last_poll_ms_ > 3000) {
+      if (std::exchange(this->lp_v3_late_reply_, false) && now - this->lp_v3_last_query_ms_ < LP_V3_LATE_REPLY_MS) {
+        this->lp_v3_last_query_ms_ = now;
+      } else if (!this->lp_v3_pushes_ && this->lp_session_.synchronized() && now - this->lp_v3_last_query_ms_ > 3000) {
         this->lp_v3_pushes_ = true;
         ESP_LOGI(LP_TAG, "MCU reports changes on its own; status polling stopped");
       }
