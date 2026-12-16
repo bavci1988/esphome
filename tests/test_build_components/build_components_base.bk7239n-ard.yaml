@@ -1,0 +1,19 @@
+esphome:
+  name: componenttestespbk7239n
+  friendly_name: $component_name
+
+bk72xx:
+  board: hlk-b300
+  # Until a LibreTiny release has the BK7239N family (pr/bk7239n-family) and its light sleep
+  framework:
+    version: 1.14.0
+    source: https://github.com/bavci1988/libretiny.git#pr/bk7239n-light-sleep
+
+logger:
+  level: VERY_VERBOSE
+
+packages:
+  component_under_test: !include
+    file: $component_test_file
+    vars:
+      component_test_file: $component_test_file

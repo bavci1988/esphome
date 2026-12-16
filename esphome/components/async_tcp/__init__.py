@@ -41,9 +41,9 @@ async def to_code(config: ConfigType) -> None:
         # (a function-like -D does not survive PlatformIO's build flags)
         cg.add_build_flag("-DxPortGetCoreID=int")
         from esphome.components.libretiny import get_libretiny_family
-        from esphome.components.libretiny.const import FAMILY_BK7236
+        from esphome.components.libretiny.const import FAMILIES_ARMINO
 
-        if get_libretiny_family() == FAMILY_BK7236:
+        if get_libretiny_family() in FAMILIES_ARMINO:
             # AsyncTCP's default task priority (10) is out of range on the
             # ARMINO SDK (configMAX_PRIORITIES is 10). Stay below the main
             # loop (6) and the TCP/IP thread (7), like on ESP32.

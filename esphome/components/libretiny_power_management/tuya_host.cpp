@@ -141,10 +141,10 @@ void TuyaHost::set_mcu_rx_isr_(bool enable) {
 
 int TuyaHost::configure_wake_lines(int wake_gpio, int mcu_wake_gpio, bool mcu_wake_active_high,
                                    bool create_mcu_wake_output) {
-#ifdef USE_LIBRETINY_VARIANT_BK7236
+#ifdef USE_BK72XX_ARMINO
   const TuyaWakeLines lines{
-      map_tuya_wake_line_bk7236(wake_gpio, wake_gpio >= 0 && pinInfo(wake_gpio) != nullptr),
-      map_tuya_wake_line_bk7236(mcu_wake_gpio, mcu_wake_gpio >= 0 && pinInfo(mcu_wake_gpio) != nullptr)};
+      map_tuya_wake_line_armino(wake_gpio, wake_gpio >= 0 && pinInfo(wake_gpio) != nullptr),
+      map_tuya_wake_line_armino(mcu_wake_gpio, mcu_wake_gpio >= 0 && pinInfo(mcu_wake_gpio) != nullptr)};
 #else
   const TuyaWakeLines lines = map_tuya_wake_lines_xr806(wake_gpio, mcu_wake_gpio);
 #endif

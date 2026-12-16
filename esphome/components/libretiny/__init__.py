@@ -43,9 +43,9 @@ from .const import (
     CONF_UART_PORT,
     CUSTOM_VERSIONS,
     FAMILIES,
+    FAMILIES_ARMINO,
     FAMILY_BK7231N,
     FAMILY_BK7231T,
-    FAMILY_BK7236,
     FAMILY_BK7238,
     FAMILY_COMPONENT,
     FAMILY_FRIENDLY,
@@ -195,8 +195,8 @@ def get_libretiny_family(core_obj=None):
 
 
 def supports_deep_sleep() -> bool:
-    """Whether LibreTiny implements deep sleep for this family; the BK7236 core does not yet."""
-    return get_libretiny_family() != FAMILY_BK7236
+    """Whether LibreTiny implements deep sleep for this family; the ARMINO cores do not yet."""
+    return get_libretiny_family() not in FAMILIES_ARMINO
 
 
 def validate_deep_sleep_supported(config: ConfigType) -> ConfigType:
@@ -645,6 +645,8 @@ async def component_to_code(config):
     cg.add_define("USE_PREFERENCE_KEY_LOOKUP")
     cg.add_build_flag(f"-DUSE_{config[CONF_COMPONENT_ID].upper()}")
     cg.add_build_flag(f"-DUSE_LIBRETINY_VARIANT_{config[CONF_FAMILY]}")
+    if config[CONF_FAMILY] in FAMILIES_ARMINO:
+        cg.add_build_flag("-DUSE_BK72XX_ARMINO")
     cg.add_define("ESPHOME_BOARD", config[CONF_BOARD])
     cg.add_define("ESPHOME_VARIANT", FAMILY_FRIENDLY[config[CONF_FAMILY]])
     component: LibreTinyComponent = CORE.data[KEY_LIBRETINY][KEY_COMPONENT_DATA]

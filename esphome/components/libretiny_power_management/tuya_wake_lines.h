@@ -34,8 +34,9 @@ inline TuyaWakeLines map_tuya_wake_lines_xr806(int wake_gpio, int mcu_wake_gpio)
   return lines;
 }
 
-/// BK7236: a GPIO of the chip as it is (native), else WXU numbering for the pads the T3-U has in the same place.
-inline int map_tuya_wake_line_bk7236(int gpio, bool native) {
+/// BK7236, BK7239N: a GPIO of the chip as it is (native), else WXU numbering for the pads the T3-U has in the same
+/// place.
+inline int map_tuya_wake_line_armino(int gpio, bool native) {
   if (gpio < 0)
     return -1;
   if (native)

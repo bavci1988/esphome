@@ -10,8 +10,8 @@
  * allowing queue storage to live in BSS with zero runtime heap allocation.
  */
 
-// BK7236: the ARMINO SDK already provides these callbacks
-#if defined(USE_BK72XX) && !defined(USE_LIBRETINY_VARIANT_BK7236)
+// ARMINO chips (BK7236, BK7239N): the ARMINO SDK already provides these callbacks
+#if defined(USE_BK72XX) && !defined(USE_BK72XX_ARMINO)
 
 #include <FreeRTOS.h>
 #include <task.h>

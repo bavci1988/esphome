@@ -98,8 +98,8 @@ void ArduinoInternalGPIOPin::attach_interrupt_(void (*func)(void *), void *arg, 
 #endif
 }
 
-// Not on BK7236: the ARMINO SDK has no GPIO config register at this address
-#if defined(USE_BK72XX) && !defined(USE_LIBRETINY_VARIANT_BK7236)
+// Not on ARMINO chips (BK7236, BK7239N): the ARMINO SDK has no GPIO config register at this address
+#if defined(USE_BK72XX) && !defined(USE_BK72XX_ARMINO)
 // BDK GPIO config register (REG_GPIO_0_CONFIG, GCFG_OUTPUT_BIT): 0 enables the output, bit 1 is the output level
 static constexpr uintptr_t BK_GPIO_CFG_BASE = 0x00802800;
 static constexpr uint32_t BK_GPIO_OUTPUT_BIT = 1 << 1;
@@ -139,7 +139,7 @@ static void rtl_preset_level(uint8_t pin, bool level) {
 void ArduinoInternalGPIOPin::pin_mode(gpio::Flags flags) {
   const int mode = flags_to_mode(flags);
   this->output_ = flags & gpio::FLAG_OUTPUT;
-#if defined(USE_BK72XX) && !defined(USE_LIBRETINY_VARIANT_BK7236)
+#if defined(USE_BK72XX) && !defined(USE_BK72XX_ARMINO)
   if (mode == OUTPUT && bk_enter_output(this->pin_, this->level_))
     return;
 #endif

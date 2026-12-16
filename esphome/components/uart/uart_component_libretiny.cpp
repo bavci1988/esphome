@@ -211,7 +211,7 @@ void LibreTinyUARTComponent::load_settings(bool dump_config) {
   // A character is a start bit, up to 8 data bits, parity and 2 stop bits. A port a TX break reopened at rate 0 has
   // nothing to wait for.
   const uint32_t char_us = this->port_baud_rate_ == 0 ? 0 : 12 * 1000000 / this->port_baud_rate_ + 1;
-#if defined(USE_LIBRETINY_VARIANT_BK7236)
+#if defined(USE_BK72XX_ARMINO)
   // ARMINO's FIFO holds at most 128 bytes; port N is the SDK's UART N
   const uint32_t start = micros();
   while (!bk_uart_is_tx_over(static_cast<uart_id_t>(this->hardware_idx_))) {
@@ -258,7 +258,7 @@ void LibreTinyUARTComponent::load_settings(bool dump_config) {
   if (this->get_config() != SERIAL_8N1) {
     ESP_LOGW(TAG, "LN882x keeps 8N1; only the baud rate changes");
   }
-#elif defined(USE_BK72XX) && !defined(USE_LIBRETINY_VARIANT_BK7236)
+#elif defined(USE_BK72XX) && !defined(USE_BK72XX_ARMINO)
   // BK72xx configure() registers the port with the SDK again on every call, growing its device table on the heap;
   // uart_hw_set_change() only rewrites the port's registers, the way configure() ends.
   bk_uart_config_t cfg{};
@@ -341,7 +341,7 @@ UARTFlushResult LibreTinyUARTComponent::flush() {
     return UARTFlushResult::UART_FLUSH_RESULT_FAILED;
   ESP_LOGVV(TAG, "    Flushing");
   this->serial_->flush();
-#ifdef USE_LIBRETINY_VARIANT_BK7236
+#ifdef USE_BK72XX_ARMINO
   // flush() waits until the TX FIFO and the last character have left the port (bk_uart_wait_tx_over)
   return UARTFlushResult::UART_FLUSH_RESULT_SUCCESS;
 #else

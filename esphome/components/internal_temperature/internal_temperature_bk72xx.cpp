@@ -4,7 +4,7 @@
 #include "internal_temperature.h"
 
 extern "C" {
-#ifdef USE_LIBRETINY_VARIANT_BK7236
+#ifdef USE_BK72XX_ARMINO
 // ARMINO SDK, components/sensor.h; returns BK_OK (0) on success
 int bk_sensor_get_current_temperature(float *temperature);
 #else
@@ -20,7 +20,7 @@ void InternalTemperatureSensor::update() {
   float temperature = NAN;
   bool success = false;
 
-#ifdef USE_LIBRETINY_VARIANT_BK7236
+#ifdef USE_BK72XX_ARMINO
   success = bk_sensor_get_current_temperature(&temperature) == 0;
 #else
   uint32_t raw, result;
@@ -31,7 +31,7 @@ void InternalTemperatureSensor::update() {
 #else   // USE_LIBRETINY_VARIANT
   temperature = raw * 0.128f;
 #endif  // USE_LIBRETINY_VARIANT
-#endif  // USE_LIBRETINY_VARIANT_BK7236
+#endif  // USE_BK72XX_ARMINO
 
   if (success && std::isfinite(temperature)) {
     this->publish_state(temperature);
