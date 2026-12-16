@@ -101,6 +101,8 @@ bool TuyaLowPowerUART::check_low_power_write_(uint8_t datapoint_id, TuyaDatapoin
   return true;
 }
 
+static constexpr uint8_t LP_V0_REFRESH_DATAPOINT = 106;  // A trigger: the MCU sends its state, not the datapoint
+
 bool TuyaLowPowerUART::request_low_power_refresh() {
   if (!this->lp_session_.ready() || this->low_power_mcu_updating_())
     return false;
@@ -108,7 +110,7 @@ bool TuyaLowPowerUART::request_low_power_refresh() {
     this->send_empty_command_(static_cast<TuyaCommandType>(0x08));
   } else {
     static constexpr uint8_t REFRESH = 1;
-    this->send_datapoint_write(106, TuyaDatapointType::BOOLEAN, &REFRESH, 1, true);
+    this->send_datapoint_write(LP_V0_REFRESH_DATAPOINT, TuyaDatapointType::BOOLEAN, &REFRESH, 1, true);
   }
   return true;
 }
@@ -405,7 +407,8 @@ void TuyaLowPowerUART::process_command_queue() {
   TuyaCommand command = std::move(*next);
   this->command_queue_.erase(next);
   if (is_low_power_write(command)) {
-    this->lp_unreported_writes_.set(command.payload[0]);
+    if (command.payload[0] != LP_V0_REFRESH_DATAPOINT)  // Never reported, so nothing to restore
+      this->lp_unreported_writes_.set(command.payload[0]);
     this->lp_write_sent_ms_ = now;
     if (this->lp_v3_)
       command.cmd = static_cast<TuyaCommandType>(0x06);
