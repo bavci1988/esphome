@@ -82,42 +82,44 @@ def test_low_power_accepts_its_options(set_core_config: SetCoreConfigCallable) -
 
 
 @pytest.mark.parametrize(
-    ("options", "message"),
+    ("options", "key"),
     [
         (
             {"protocol": "low_power", CONF_FORCE_TIME_SYNC: True, CONF_TIME_ID: "t"},
-            "force_time_sync is unsupported for low_power",
+            CONF_FORCE_TIME_SYNC,
         ),
-        (
-            {"protocol": "low_power", "status_pin": 14},
-            "status_pin is unsupported for low_power",
-        ),
-        (
-            {"protocol": "low_power", CONF_HEARTBEAT: False},
-            "heartbeat is unsupported for low_power",
-        ),
-        (
-            {"protocol": "low_power", CONF_DATAPOINT_ACK: True},
-            "datapoint_ack is unsupported for low_power",
-        ),
+        ({"protocol": "low_power", "status_pin": 14}, "status_pin"),
+        ({"protocol": "low_power", CONF_HEARTBEAT: False}, CONF_HEARTBEAT),
+        ({"protocol": "low_power", CONF_DATAPOINT_ACK: True}, CONF_DATAPOINT_ACK),
         (
             {"protocol": "low_power", CONF_MCU_WATCHDOG: {CONF_ACTION: "reboot"}},
-            "mcu_watchdog is unsupported for low_power",
+            CONF_MCU_WATCHDOG,
         ),
-        ({"mcu_wake_pin": 12}, "mcu_wake_pin requires protocol: low_power"),
-        (
-            {"on_mcu_ready": [{"delay": "1s"}]},
-            "on_mcu_ready requires protocol: low_power",
-        ),
-        ({"auto_baud": True}, "auto_baud requires protocol: low_power"),
+        ({"mcu_wake_pin": 12}, "mcu_wake_pin"),
+        ({"on_mcu_ready": [{"delay": "1s"}]}, "on_mcu_ready"),
+        ({"auto_baud": True}, "auto_baud"),
     ],
 )
 def test_low_power_options_rejected(
-    set_core_config: SetCoreConfigCallable, options: dict, message: str
+    set_core_config: SetCoreConfigCallable, options: dict, key: str
 ) -> None:
     _esp32(set_core_config)
-    with pytest.raises(cv.Invalid, match=message):
+    with pytest.raises(cv.Invalid, match="extra keys not allowed") as err:
         CONFIG_SCHEMA(options)
+    assert err.value.path[-1] == key
+
+
+@pytest.mark.parametrize("value", [0, 21])
+def test_mcu_watchdog_missed_heartbeats_range(value: int) -> None:
+    with pytest.raises(cv.Invalid):
+        CONFIG_SCHEMA(
+            {
+                CONF_MCU_WATCHDOG: {
+                    CONF_ACTION: "reboot",
+                    CONF_MISSED_HEARTBEATS: value,
+                }
+            }
+        )
 
 
 def test_auto_baud_off_by_default(set_core_config: SetCoreConfigCallable) -> None:
@@ -175,19 +177,6 @@ def test_auto_baud_needs_the_uart_component(
     else:
         with pytest.raises(cv.Invalid, match="needs a UART of the uart component"):
             FINAL_VALIDATE_SCHEMA(config)
-
-
-@pytest.mark.parametrize("value", [0, 21])
-def test_mcu_watchdog_missed_heartbeats_range(value: int) -> None:
-    with pytest.raises(cv.Invalid):
-        CONFIG_SCHEMA(
-            {
-                CONF_MCU_WATCHDOG: {
-                    CONF_ACTION: "reboot",
-                    CONF_MISSED_HEARTBEATS: value,
-                }
-            }
-        )
 
 
 def test_mcu_watchdog_is_off_unless_set() -> None:
@@ -314,6 +303,4 @@ def test_refresh_requires_low_power(tmp_path: Path, protocol: str, valid: bool) 
     if valid:
         assert errors == []
     else:
-        assert any("tuya.refresh requires protocol: low_power" in e for e in errors), (
-            errors
-        )
+        assert any("inherit from tuya::TuyaLowPowerUART" in e for e in errors), errors
