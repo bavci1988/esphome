@@ -35,11 +35,7 @@ from esphome.types import ConfigType
 
 from .boards import XR806_BOARD_PINS, XR806_BOARDS
 from .gpio import validate_pin
-from .schema import (
-    COMPONENT_SCHEMA,
-    FINAL_VALIDATE_SCHEMA,  # noqa: F401
-    component_extra_to_code,
-)
+from .schema import COMPONENT_SCHEMA, component_extra_to_code
 
 CODEOWNERS = ["@bavci1988"]
 AUTO_LOAD = ["libretiny"]
