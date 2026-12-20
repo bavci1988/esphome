@@ -35,11 +35,6 @@ from esphome.types import ConfigType
 
 from .boards import XR806_BOARD_PINS, XR806_BOARDS
 from .gpio import validate_pin
-from .schema import (
-    COMPONENT_SCHEMA,
-    FINAL_VALIDATE_SCHEMA,  # noqa: F401
-    component_extra_to_code,
-)
 
 CODEOWNERS = ["@bavci1988"]
 AUTO_LOAD = ["libretiny"]
@@ -67,7 +62,7 @@ def _set_core_data(config: ConfigType) -> ConfigType:
 # by every LibreTiny platform, and prepending this platform's _set_core_data
 # onto the shared object would run it for every platform's validation once two
 # platform modules are imported in one process (device-builder, tests).
-CONFIG_SCHEMA = libretiny.BASE_SCHEMA.extend(COMPONENT_SCHEMA)
+CONFIG_SCHEMA = libretiny.BASE_SCHEMA.extend({})
 
 PIN_SCHEMA = libretiny.gpio.BASE_PIN_SCHEMA
 
@@ -75,9 +70,7 @@ CONFIG_SCHEMA.prepend_extra(_set_core_data)
 
 
 async def to_code(config: ConfigType) -> MockObj:
-    var = await libretiny.component_to_code(config)
-    await component_extra_to_code(config)
-    return var
+    return await libretiny.component_to_code(config)
 
 
 @pins.PIN_SCHEMA_REGISTRY.register("xr806", PIN_SCHEMA)
