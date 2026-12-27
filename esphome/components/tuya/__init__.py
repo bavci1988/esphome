@@ -280,6 +280,7 @@ async def to_code(config: ConfigType | AutoLoad) -> None:
         await cg.add_pin(var.set_mcu_wake_pin, config.get(CONF_MCU_WAKE_PIN))
         if config[CONF_AUTO_BAUD]:
             cg.add_define("USE_TUYA_LOW_POWER_AUTO_BAUD")
+            uart.request_load_settings()  # LibreTiny compiles load_settings() in only on request
             cg.add(var.enable_auto_baud())
     if (time_id := config.get(CONF_TIME_ID)) is not None:
         await cg.add_variable(var.set_time_id, time_id)
