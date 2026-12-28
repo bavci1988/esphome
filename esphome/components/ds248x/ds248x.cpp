@@ -74,12 +74,16 @@ bool DS248xComponent::wait_busy_() {
 }
 
 bool DS248xComponent::wait_busy_(uint8_t &status) {
-  uint32_t start = millis();
-  do {
+  const uint32_t start = millis();
+  for (;;) {
+    // Checked before the read: if another task holds this one up, the status is still read once after the time is over
+    const bool timed_out = millis() - start >= BUSY_TIMEOUT_MS;
     if (this->read(&status, 1) == i2c::ERROR_OK && !(status & DS248X_STATUS_BUSY))
       return true;
+    if (timed_out)
+      break;
     delayMicroseconds(100);
-  } while (millis() - start < BUSY_TIMEOUT_MS);
+  }
   ESP_LOGW(TAG, "DS248x busy timeout");
   if (!this->recover_()) {
     ESP_LOGE(TAG, "DS248x recovery failed after busy timeout");
@@ -244,6 +248,20 @@ bool DS248xComponent::ow_reset(bool &presence) {
   if (!this->set_read_pointer_(DS248X_POINTER_STATUS))
     return false;
 
+  uint8_t status;
+  if (this->read(&status, 1) != i2c::ERROR_OK) {
+    ESP_LOGW(TAG, "ow_reset: read status failed");
+    return false;
+  }
+
+  // Only Write Configuration clears RST, so the chip lost its configuration and channel, e.g. in a supply dip
+  if (status & DS248X_STATUS_RST) {
+    ESP_LOGW(TAG, "Chip was reset unexpectedly, configuring it again");
+    const uint8_t channel = this->current_channel_;
+    if (!this->recover_() || !this->select_channel(channel))
+      return false;
+  }
+
   uint8_t cmd = DS248X_COMMAND_RESETWIRE;
   if (this->write(&cmd, 1) != i2c::ERROR_OK)
     return false;
@@ -253,7 +271,6 @@ bool DS248xComponent::ow_reset(bool &presence) {
     return false;
   }
 
-  uint8_t status;
   if (this->read(&status, 1) != i2c::ERROR_OK) {
     ESP_LOGW(TAG, "ow_reset: read status failed");
     return false;
