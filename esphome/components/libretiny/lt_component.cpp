@@ -37,7 +37,8 @@ void LTComponent::dump_config() {
   }
 #endif
 
-#if defined(USE_BK72XX) && defined(USE_WIFI)
+// BK7239N modules keep the RF calibration in OTP, not in a TLV table in flash
+#if defined(USE_BK72XX) && defined(USE_WIFI) && !defined(USE_LIBRETINY_VARIANT_BK7239N)
   // The SDK silently runs the radio uncalibrated when the layout's calibration partition lacks the TLV table.
   static constexpr uint32_t RF_CAL_TLV_MAGIC = 0x00564C54;  // "TLV\0" read as little endian
   static constexpr uint32_t RF_CAL_OFFSETS[] = {FLASH_CALIBRATION_OFFSET, 0x1D0000, 0x1E0000, 0x1E3000};
