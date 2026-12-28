@@ -39,7 +39,8 @@ CONF_LOOP_INTERVAL = "loop_interval"
 CONF_WIFI_ID = "wifi_id"
 CONF_API_ID = "api_id"
 CONF_HTTP_ID = "http_id"
-CONF_MQTT_ID = "mqtt_id"
+# Not "mqtt_id": the mqtt component takes every mqtt_id in the config for an MQTT entity
+CONF_MQTT_STANDBY_ID = "mqtt_standby_id"
 CONF_MDNS_ID = "mdns_id"
 CONF_OTA_ID = "ota_id"
 CONF_HA_WIFI_FW_KEEPALIVE = "ha_wifi_fw_keepalive"
@@ -138,7 +139,7 @@ CONFIG_SCHEMA = cv.All(
             cv.GenerateID(CONF_WIFI_ID): cv.declare_id(StandbyWiFi),
             cv.GenerateID(CONF_API_ID): cv.declare_id(StandbyAPI),
             cv.GenerateID(CONF_HTTP_ID): cv.declare_id(StandbyHTTP),
-            cv.GenerateID(CONF_MQTT_ID): cv.declare_id(StandbyMQTT),
+            cv.GenerateID(CONF_MQTT_STANDBY_ID): cv.declare_id(StandbyMQTT),
             cv.GenerateID(CONF_MDNS_ID): cv.declare_id(StandbyMDNS),
             cv.GenerateID(CONF_OTA_ID): cv.declare_id(StandbyOTAGuard),
             # The XR806 wake timer reaches about 18.6 hours
@@ -399,7 +400,7 @@ async def to_code(config: ConfigType) -> None:
                 "xr806_wlan_fw_swap.h", keepalive[CONF_FIRMWARE_ID], registers=False
             )
     if "mqtt" in CORE.config:
-        await _participant("standby_mqtt.h", config[CONF_MQTT_ID])
+        await _participant("standby_mqtt.h", config[CONF_MQTT_STANDBY_ID])
     if "mdns" in CORE.config:
         await _participant("standby_mdns.h", config[CONF_MDNS_ID])
     if "ota" in CORE.config:

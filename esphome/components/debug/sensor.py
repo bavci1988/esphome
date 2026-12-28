@@ -27,6 +27,21 @@ DEPENDENCIES = ["debug"]
 
 CONF_MIN_FREE = "min_free"
 CONF_PSRAM = "psram"
+CONF_PSRAM_BLOCK = "psram_block"
+CONF_PSRAM_MIN_FREE = "psram_min_free"
+
+# Shared by all PSRAM sensors so their requirements and metadata stay in sync.
+PSRAM_SENSOR_SCHEMA = cv.All(
+    cv.only_on_esp32,
+    cv.requires_component(PSRAM_DOMAIN),
+    sensor.sensor_schema(
+        unit_of_measurement=UNIT_BYTES,
+        icon=ICON_COUNTER,
+        accuracy_decimals=0,
+        entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        state_class=STATE_CLASS_MEASUREMENT,
+    ),
+)
 
 CONFIG_SCHEMA = {
     cv.GenerateID(CONF_DEBUG_ID): cv.use_id(DebugComponent),
@@ -80,17 +95,9 @@ CONFIG_SCHEMA = {
         entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         state_class=STATE_CLASS_MEASUREMENT,
     ),
-    cv.Optional(CONF_PSRAM): cv.All(
-        cv.only_on_esp32,
-        cv.requires_component(PSRAM_DOMAIN),
-        sensor.sensor_schema(
-            unit_of_measurement=UNIT_BYTES,
-            icon=ICON_COUNTER,
-            accuracy_decimals=0,
-            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-            state_class=STATE_CLASS_MEASUREMENT,
-        ),
-    ),
+    cv.Optional(CONF_PSRAM): PSRAM_SENSOR_SCHEMA,
+    cv.Optional(CONF_PSRAM_BLOCK): PSRAM_SENSOR_SCHEMA,
+    cv.Optional(CONF_PSRAM_MIN_FREE): PSRAM_SENSOR_SCHEMA,
     cv.Optional(CONF_CPU_FREQUENCY): cv.All(
         sensor.sensor_schema(
             kind=sensor.FREQUENCY,
@@ -112,5 +119,7 @@ async def to_code(config: ConfigType) -> None:
         CONF_MIN_FREE,
         CONF_LOOP_TIME,
         CONF_PSRAM,
+        CONF_PSRAM_BLOCK,
+        CONF_PSRAM_MIN_FREE,
         CONF_CPU_FREQUENCY,
     )
