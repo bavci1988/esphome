@@ -360,6 +360,20 @@ void APIConnection::check_keepalive_(uint32_t now) {
   }
 }
 
+void APIConnection::on_ping_request() {
+  PingResponse resp;
+  if (this->send_message(resp))
+    return;
+  // A socket or allocation error, not a full buffer, closes the connection; any frame tells the client the link is
+  // alive, so one queued answer covers every ping still waiting
+  if (this->flags_.remove || this->deferred_batch_.contains(nullptr, PingResponse::MESSAGE_TYPE))
+    return;
+  // Buffer full: queue the answer first and make the batch due, so only the buffer delays it, not batch_delay
+  ESP_LOGV(TAG, "Buffer full, ping response queued");
+  this->schedule_message_front_(nullptr, PingResponse::MESSAGE_TYPE, PingResponse::ESTIMATED_SIZE);
+  this->make_batch_due_now_();
+}
+
 void APIConnection::process_active_iterator_() {
   // Caller ensures active_iterator_ != NONE
   if (this->active_iterator_ == ActiveIterator::LIST_ENTITIES) {
@@ -1169,7 +1183,6 @@ void APIConnection::try_send_store_yaml_() {
 #ifdef USE_HOMEASSISTANT_TIME
 void APIConnection::on_get_time_response(const GetTimeResponse &msg) {
   if (homeassistant::global_homeassistant_time != nullptr) {
-    homeassistant::global_homeassistant_time->set_epoch_time(msg.epoch_seconds);
 #if defined(USE_HOMEASSISTANT_TIMEZONE) && defined(USE_TIME_TIMEZONE)
     // Apply only if the sender provided pre-parsed timezone data (Home Assistant 2026.3.0
     // and newer); field presence distinguishes a genuine all-zero UTC timezone from an
@@ -1195,6 +1208,8 @@ void APIConnection::on_get_time_response(const GetTimeResponse &msg) {
       time::set_global_tz(tz);
     }
 #endif
+    // Set the time last: it runs the time sync callbacks, which read the local time
+    homeassistant::global_homeassistant_time->set_epoch_time(msg.epoch_seconds);
   }
 }
 #endif
@@ -1849,6 +1864,7 @@ void APIConnection::on_hello_request(const HelloRequest &msg) {
     DisconnectRequest req;
     req.reason = enums::DISCONNECT_REASON_PROVISIONING_CLOSED;
     this->send_or_fatal_(req);
+    this->flags_.next_close = true;
     return;
   }
 #endif
@@ -2504,6 +2520,7 @@ uint16_t APIConnection::dispatch_message_(const DeferredBatch::BatchItem &item, 
     case ListEntitiesDoneResponse::MESSAGE_TYPE:
     case DisconnectRequest::MESSAGE_TYPE:
     case PingRequest::MESSAGE_TYPE:
+    case PingResponse::MESSAGE_TYPE:
       func = &try_send_empty_message;
       break;
     default:
@@ -2519,11 +2536,20 @@ uint16_t APIConnection::try_send_empty_message(EntityBase *entity, APIConnection
   ListEntitiesDoneResponse done;
   DisconnectRequest disconnect;
   PingRequest ping;
+  PingResponse pong;
   const ProtoMessage *msg = &done;
-  if (conn->batch_message_type_ == DisconnectRequest::MESSAGE_TYPE) {
-    msg = &disconnect;
-  } else if (conn->batch_message_type_ == PingRequest::MESSAGE_TYPE) {
-    msg = &ping;
+  switch (conn->batch_message_type_) {
+    case DisconnectRequest::MESSAGE_TYPE:
+      msg = &disconnect;
+      break;
+    case PingRequest::MESSAGE_TYPE:
+      msg = &ping;
+      break;
+    case PingResponse::MESSAGE_TYPE:
+      msg = &pong;
+      break;
+    default:
+      break;
   }
 #else
   const void *msg = nullptr;
