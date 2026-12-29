@@ -12,7 +12,8 @@
 #include "esphome/core/automation.h"
 #endif
 
-// Platforms whose UARTs apply changed settings with load_settings()
+// Platforms whose UARTs apply changed settings with load_settings(). On LibreTiny it is compiled in only when a
+// component asks for it in codegen with uart.request_load_settings().
 #if defined(USE_ESP8266) || defined(USE_ESP32) || defined(USE_ZEPHYR)
 #define USE_UART_LOAD_SETTINGS
 #endif
@@ -36,13 +37,11 @@ enum UARTFlowControl : uint8_t {
   UART_FLOW_CONTROL_XON_XOFF,
 };
 
-#ifdef USE_UART_DEBUGGER
 enum UARTDirection : uint8_t {
   UART_DIRECTION_RX,
   UART_DIRECTION_TX,
   UART_DIRECTION_BOTH,
 };
-#endif
 
 const LogString *parity_to_str(UARTParityOptions parity);
 
@@ -209,6 +208,9 @@ class UARTComponent {
   // of 0 counts as 1.
   uint32_t wire_time_us(size_t chars) const;
 
+  // The Modbus RTU frame gap: 3.5 characters, at least 1750 us, rounded up so it never ends early.
+  uint32_t frame_gap_us() const;
+
   // Set the baud rate for UART communication.
   // @param baud_rate Baud rate in bits per second.
   void set_baud_rate(uint32_t baud_rate) { baud_rate_ = baud_rate; }
@@ -226,7 +228,7 @@ class UARTComponent {
   // @return Flow control option.
   UARTFlowControl get_flow_control() const { return this->flow_control_; }
 
-#if defined(USE_UART_LOAD_SETTINGS) || defined(USE_LIBRETINY)
+#ifdef USE_UART_LOAD_SETTINGS
   /**
    * Load the UART settings.
    * @param dump_config If true (default), output the new settings to logs; otherwise, change settings quietly.
@@ -239,8 +241,8 @@ class UARTComponent {
    * This will load the current UART interface with the latest settings (baud_rate, parity, etc).
    */
 #ifdef USE_LIBRETINY
-  // Not pure on LibreTiny so existing UART implementations without it still build. Without an override the
-  // settings are not changed, and a warning says so once.
+  // Not pure on LibreTiny so UART implementations without it still build. Without an override the settings are
+  // not changed, and a warning says so once.
   virtual void load_settings(bool dump_config);
 #else
   virtual void load_settings(bool dump_config) = 0;
@@ -257,7 +259,7 @@ class UARTComponent {
    * This will load the current UART interface with the latest settings (baud_rate, parity, etc).
    */
   void load_settings() { this->load_settings(true); }
-#endif  // USE_UART_LOAD_SETTINGS || USE_LIBRETINY
+#endif  // USE_UART_LOAD_SETTINGS
 
 #ifdef USE_UART_DEBUGGER
   template<typename F> void add_debug_callback(F &&callback) { this->debug_callback_.add(std::forward<F>(callback)); }
