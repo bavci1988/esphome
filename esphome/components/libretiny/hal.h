@@ -72,8 +72,14 @@ extern "C" uint32_t lt_cpu_get_freq(void);
 namespace esphome::libretiny {
 /// Hardware watchdog timeout set by arch_init()
 static constexpr uint32_t WDT_TIMEOUT_MS = 10000;
+#if defined(USE_LIBRETINY_VARIANT_BK7236) || defined(USE_BK72XX_ARMINO)
+/// Longest watchdog period ARMINO can hold: the register is 16 bits, and with the NMI watchdog its clock runs at twice
+/// the rate, so the SDK doubles the period and caps it at 0xFFFF
+static constexpr uint32_t WDT_MAX_MS = 0x7FFF;
+#else
 /// Longest watchdog period BK72xx (16-bit register) and LN882x (conversion overflows above twice this) can hold
 static constexpr uint32_t WDT_MAX_MS = 0xFFFF;
+#endif
 }  // namespace esphome::libretiny
 
 namespace esphome {
