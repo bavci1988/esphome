@@ -3,6 +3,9 @@
 #include "esphome/core/defines.h"
 #ifdef USE_WIFI
 #include "esphome/components/network/ip_address.h"
+#ifdef USE_WIFI_BAND_MODE_SELECT
+#include "esphome/components/select/select.h"
+#endif
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
@@ -98,7 +101,7 @@ struct SavedWifiFastConnectSettings {
 
 #ifdef USE_WIFI_LEASE_CACHE
 // Checked on load; a zeroed record (version 0) means no cached lease.
-static constexpr uint8_t SAVED_WIFI_LEASE_VERSION = 1;
+static constexpr uint8_t SAVED_WIFI_LEASE_VERSION = 2;
 
 // Cached DHCP lease. IPv4 fields in network byte order, times in seconds.
 struct SavedWifiLeaseSettings {
@@ -111,8 +114,9 @@ struct SavedWifiLeaseSettings {
   uint32_t dns2;
   uint32_t lease_secs;
   uint32_t t1_renew;
-  uint32_t saved_at;  // RTC-domain clock at capture
-} PACKED;             // NOLINT
+  uint32_t ssid_hash;  // wifi.configure can put another network at the same index
+  uint32_t saved_at;   // RTC-domain clock at capture; last, since flash writes ignore a change of it
+} PACKED;              // NOLINT
 #endif
 
 enum WiFiComponentState : uint8_t {
@@ -215,8 +219,7 @@ struct EAPAuth {
 
 using bssid_t = std::array<uint8_t, 6>;
 
-// ESP32 with one configured network: the driver filters the scan by its SSID and only this many of
-// its BSSIDs are kept, the strongest ones
+// ESP32: a scan the driver filtered by SSID keeps only this many of its BSSIDs, the strongest ones
 static constexpr size_t WIFI_SCAN_RESULT_BOUND = 12;
 
 // RP2040's callback delivers results one at a time with no count, so it needs a growable vector
@@ -425,54 +428,26 @@ struct IDFWiFiEvent;
 struct LTWiFiEvent;
 #endif
 
-/** Listener interface for WiFi IP state changes.
- *
- * Components can implement this interface to receive IP address updates
- * without the overhead of std::function callbacks.
- *
- * @note Components must call wifi.request_wifi_ip_state_listener() in their
- *       Python to_code() to register for this listener type.
- */
+/// Deprecated: pass bind_method<&MyClass::handler>(this) to WiFiComponent::add_ip_state_callback() instead.
 class WiFiIPStateListener {
  public:
   virtual void on_ip_state(const network::IPAddresses &ips, const network::IPAddress &dns1,
                            const network::IPAddress &dns2) = 0;
 };
 
-/** Listener interface for WiFi scan results.
- *
- * Components can implement this interface to receive scan results
- * without the overhead of std::function callbacks.
- *
- * @note Components must call wifi.request_wifi_scan_results_listener() in their
- *       Python to_code() to register for this listener type.
- */
+/// Deprecated: pass bind_method<&MyClass::handler>(this) to WiFiComponent::add_scan_results_callback() instead.
 class WiFiScanResultsListener {
  public:
   virtual void on_wifi_scan_results(const wifi_scan_vector_t<WiFiScanResult> &results) = 0;
 };
 
-/** Listener interface for WiFi connection state changes.
- *
- * Components can implement this interface to receive connection updates
- * without the overhead of std::function callbacks.
- *
- * @note Components must call wifi.request_wifi_connect_state_listener() in their
- *       Python to_code() to register for this listener type.
- */
+/// Deprecated: pass bind_method<&MyClass::handler>(this) to WiFiComponent::add_connect_state_callback() instead.
 class WiFiConnectStateListener {
  public:
   virtual void on_wifi_connect_state(StringRef ssid, std::span<const uint8_t, 6> bssid) = 0;
 };
 
-/** Listener interface for WiFi power save mode changes.
- *
- * Components can implement this interface to receive power save mode updates
- * without the overhead of std::function callbacks.
- *
- * @note Components must call wifi.request_wifi_power_save_listener() in their
- *       Python to_code() to register for this listener type.
- */
+/// Deprecated: pass bind_method<&MyClass::handler>(this) to WiFiComponent::add_power_save_callback() instead.
 class WiFiPowerSaveListener {
  public:
   virtual void on_wifi_power_save(WiFiPowerSaveMode mode) = 0;
@@ -486,6 +461,15 @@ static constexpr uint32_t AP_DEAUTH_RETRY_TIMEOUT_ID = 2;
 static constexpr uint32_t IPV6_RECOUNT_TIMEOUT_ID = 3;
 #endif
 
+/// Whether the fallback AP can open before a scan started now would end. Still true for as long after it was due, as
+/// the AP starts later in the loop pass than the scan; then false, so that an AP that cannot start does not stop
+/// filtering.
+constexpr bool fallback_ap_due_during_scan(uint32_t ap_timeout, uint32_t since_connected) {
+  constexpr uint32_t longest_scan_ms = 10 * 1000;
+  // Before that time the subtraction wraps to a large number
+  return since_connected + longest_scan_ms - ap_timeout <= 2 * longest_scan_ms;
+}
+
 /// This component is responsible for managing the ESP WiFi interface.
 class WiFiComponent final : public Component {
  public:
@@ -498,6 +482,19 @@ class WiFiComponent final : public Component {
   // add_sta kept out of line: inlining it into the generated setup() grows flash
   void add_sta(const WiFiAP &ap);
   void clear_sta();
+  using NetworkList = StaticVector<WiFiAP, WIFI_NETWORK_COUNT>;
+  const NetworkList &get_networks() const { return this->sta_; }
+  /// Replaces all networks, without saving them
+  void set_networks(const NetworkList &networks);
+  /// Starts a wifi.configure and returns a copy of the networks to go back to; null when out of memory or while
+  /// another one runs, since each replaces the networks. end_configure() ends it.
+  RAMUniquePtr<NetworkList> begin_configure();
+  /// connected: the new networks stay in use; otherwise the old ones are back, saved or not as before.
+  void end_configure(bool connected) {
+    this->configuring_ = false;
+    if (!connected)
+      this->sta_unsaved_ = this->configure_old_unsaved_;
+  }
 
 #ifdef USE_WIFI_AP
   /** Setup an Access Point that should be created if no connection to a station can be made.
@@ -531,7 +528,7 @@ class WiFiComponent final : public Component {
   void disable();
   bool is_disabled() { return this->state_ == WIFI_COMPONENT_STATE_DISABLED; }
   void start_scanning();
-  void check_scanning_finished();
+  void check_scanning_finished(uint32_t now);
   void start_connecting(const WiFiAP &ap);
   // Backward compatibility overload - ignores 'two' parameter
   void start_connecting(const WiFiAP &ap, bool /* two */) { this->start_connecting(ap); }
@@ -539,6 +536,8 @@ class WiFiComponent final : public Component {
   void check_connecting_finished(uint32_t now);
 
   void retry_connect();
+  /// Connection attempts started since set_sta() last replaced the networks
+  uint8_t get_connect_attempts() const { return this->connect_attempts_; }
 
   void set_reboot_timeout(uint32_t reboot_timeout) { this->reboot_timeout_ = reboot_timeout; }
 
@@ -561,7 +560,11 @@ class WiFiComponent final : public Component {
   void set_min_auth_mode(WifiMinAuthMode min_auth_mode) { min_auth_mode_ = min_auth_mode; }
   void set_output_power(float output_power) { output_power_ = output_power; }
 #if defined(USE_ESP32) && defined(SOC_WIFI_SUPPORT_5G)
-  void set_band_mode(wifi_band_mode_t band_mode) { this->band_mode_ = band_mode; }
+  void set_band_mode(wifi_band_mode_t band_mode);
+  wifi_band_mode_t get_band_mode() const { return this->band_mode_; }
+#endif
+#ifdef USE_WIFI_BAND_MODE_SELECT
+  SUB_SELECT(band_mode)
 #endif
 #ifdef USE_WIFI_PHY_MODE
   void set_phy_mode(WiFi8266PhyMode phy_mode) { this->phy_mode_ = phy_mode; }
@@ -571,6 +574,8 @@ class WiFiComponent final : public Component {
 
   void save_wifi_sta(const std::string &ssid, const std::string &password);
   void save_wifi_sta(const char *ssid, const char *password);
+  /// Saves the network for the next boot, without setting it now
+  void store_wifi_sta(const char *ssid, const char *password);
   void save_wifi_sta(StringRef ssid, StringRef password) { this->save_wifi_sta(ssid.c_str(), password.c_str()); }
 
   // ========== INTERNAL METHODS ==========
@@ -649,10 +654,10 @@ class WiFiComponent final : public Component {
   void force_roam_check();
 
 #ifdef USE_WIFI_CONNECT_TRIGGER
-  Trigger<> *get_connect_trigger() { return &this->connect_trigger_; }
+  void set_on_connect(void (*callback)()) { this->on_connect_ = callback; }
 #endif
 #ifdef USE_WIFI_DISCONNECT_TRIGGER
-  Trigger<> *get_disconnect_trigger() { return &this->disconnect_trigger_; }
+  void set_on_disconnect(void (*callback)()) { this->on_disconnect_ = callback; }
 #endif
 #ifdef USE_WIFI_AP_START_TRIGGER
   void set_on_ap_start(void (*callback)()) { this->on_ap_start_ = callback; }
@@ -664,31 +669,55 @@ class WiFiComponent final : public Component {
   int32_t get_wifi_channel();
 
 #ifdef USE_WIFI_IP_STATE_LISTENERS
-  /** Add a listener for IP state changes.
-   * Listener receives: IP addresses, DNS address 1, DNS address 2
+  /** Add a callback for IP state changes; needs wifi.request_ip_state_listener() in to_code.
+   * Receives: IP addresses, DNS address 1, DNS address 2
    */
-  void add_ip_state_listener(WiFiIPStateListener *listener) { this->ip_state_listeners_.push_back(listener); }
+  template<typename F> void add_ip_state_callback(F &&cb) { this->ip_state_callbacks_.add(std::forward<F>(cb)); }
+  ESPDEPRECATED("Pass bind_method<&MyClass::handler>(this) to add_ip_state_callback() instead. Removed in 2027.7.0.",
+                "2027.1.0")
+  void add_ip_state_listener(WiFiIPStateListener *listener) {
+    this->add_ip_state_callback(bind_method<&WiFiIPStateListener::on_ip_state>(listener));
+  }
 #endif  // USE_WIFI_IP_STATE_LISTENERS
 #ifdef USE_WIFI_SCAN_RESULTS_LISTENERS
-  /// Add a listener for WiFi scan results
+  /// Add a callback for scan results; needs wifi.request_scan_results_listener() in to_code.
+  template<typename F> void add_scan_results_callback(F &&cb) {
+    this->scan_results_callbacks_.add(std::forward<F>(cb));
+  }
+  ESPDEPRECATED(
+      "Pass bind_method<&MyClass::handler>(this) to add_scan_results_callback() instead. Removed in 2027.7.0.",
+      "2027.1.0")
   void add_scan_results_listener(WiFiScanResultsListener *listener) {
-    this->scan_results_listeners_.push_back(listener);
+    this->add_scan_results_callback(bind_method<&WiFiScanResultsListener::on_wifi_scan_results>(listener));
   }
 #endif  // USE_WIFI_SCAN_RESULTS_LISTENERS
 #ifdef USE_WIFI_CONNECT_STATE_LISTENERS
-  /** Add a listener for WiFi connection state changes.
-   * Listener receives: SSID, BSSID
+  /** Add a callback for connection state changes; needs wifi.request_connect_state_listener() in to_code.
+   * Receives: SSID, BSSID (empty SSID on disconnect)
    */
+  template<typename F> void add_connect_state_callback(F &&cb) {
+    this->connect_state_callbacks_.add(std::forward<F>(cb));
+  }
+  ESPDEPRECATED(
+      "Pass bind_method<&MyClass::handler>(this) to add_connect_state_callback() instead. Removed in 2027.7.0.",
+      "2027.1.0")
   void add_connect_state_listener(WiFiConnectStateListener *listener) {
-    this->connect_state_listeners_.push_back(listener);
+    this->add_connect_state_callback(bind_method<&WiFiConnectStateListener::on_wifi_connect_state>(listener));
   }
 #endif  // USE_WIFI_CONNECT_STATE_LISTENERS
 #ifdef USE_WIFI_POWER_SAVE_LISTENERS
-  /** Add a listener for WiFi power save mode changes.
-   * Listener receives: WiFiPowerSaveMode
-   */
-  void add_power_save_listener(WiFiPowerSaveListener *listener) { this->power_save_listeners_.push_back(listener); }
+  /// Add a callback for power save mode changes; needs wifi.request_power_save_listener() in to_code.
+  template<typename F> void add_power_save_callback(F &&cb) { this->power_save_callbacks_.add(std::forward<F>(cb)); }
+  ESPDEPRECATED("Pass bind_method<&MyClass::handler>(this) to add_power_save_callback() instead. Removed in 2027.7.0.",
+                "2027.1.0")
+  void add_power_save_listener(WiFiPowerSaveListener *listener) {
+    this->add_power_save_callback(bind_method<&WiFiPowerSaveListener::on_wifi_power_save>(listener));
+  }
 #endif  // USE_WIFI_POWER_SAVE_LISTENERS
+#ifdef USE_WIFI_AP_START_LISTENERS
+  /// Add a callback run from loop() once the AP is up; needs wifi.request_ap_start_listener() in to_code.
+  template<typename F> void add_ap_start_callback(F &&cb) { this->ap_start_callbacks_.add(std::forward<F>(cb)); }
+#endif  // USE_WIFI_AP_START_LISTENERS
 
 #ifdef USE_WIFI_RUNTIME_POWER_SAVE
   /** Request high-performance mode (no power saving) for improved WiFi latency.
@@ -829,8 +858,6 @@ class WiFiComponent final : public Component {
   void log_and_adjust_priority_for_failed_connect_();
   /// Clear all BSSID priority penalties after successful connection (stale after disconnect)
   void clear_all_bssid_priorities_();
-  /// Clear BSSID priority tracking if all priorities are at minimum (saves memory)
-  void clear_priorities_if_all_min_();
   /// Advance to next target (AP/SSID) within current phase, or increment retry counter
   /// Called when staying in the same phase after a failed connection attempt
   void advance_to_next_target_or_increment_retry_();
@@ -1025,16 +1052,23 @@ class WiFiComponent final : public Component {
   Mutex scan_result_lock_;
 #endif
 #ifdef USE_WIFI_IP_STATE_LISTENERS
-  StaticVector<WiFiIPStateListener *, ESPHOME_WIFI_IP_STATE_LISTENERS> ip_state_listeners_;
+  StaticCallbackManager<ESPHOME_WIFI_IP_STATE_LISTENERS,
+                        void(const network::IPAddresses &, const network::IPAddress &, const network::IPAddress &)>
+      ip_state_callbacks_;
 #endif
 #ifdef USE_WIFI_SCAN_RESULTS_LISTENERS
-  StaticVector<WiFiScanResultsListener *, ESPHOME_WIFI_SCAN_RESULTS_LISTENERS> scan_results_listeners_;
+  StaticCallbackManager<ESPHOME_WIFI_SCAN_RESULTS_LISTENERS, void(const wifi_scan_vector_t<WiFiScanResult> &)>
+      scan_results_callbacks_;
 #endif
 #ifdef USE_WIFI_CONNECT_STATE_LISTENERS
-  StaticVector<WiFiConnectStateListener *, ESPHOME_WIFI_CONNECT_STATE_LISTENERS> connect_state_listeners_;
+  StaticCallbackManager<ESPHOME_WIFI_CONNECT_STATE_LISTENERS, void(StringRef, std::span<const uint8_t, 6>)>
+      connect_state_callbacks_;
 #endif
 #ifdef USE_WIFI_POWER_SAVE_LISTENERS
-  StaticVector<WiFiPowerSaveListener *, ESPHOME_WIFI_POWER_SAVE_LISTENERS> power_save_listeners_;
+  StaticCallbackManager<ESPHOME_WIFI_POWER_SAVE_LISTENERS, void(WiFiPowerSaveMode)> power_save_callbacks_;
+#endif
+#ifdef USE_WIFI_AP_START_LISTENERS
+  StaticCallbackManager<ESPHOME_WIFI_AP_START_LISTENERS, void()> ap_start_callbacks_;
 #endif
   ESPPreferenceObject pref_;
 #ifdef USE_WIFI_FAST_CONNECT
@@ -1048,10 +1082,10 @@ class WiFiComponent final : public Component {
   uint32_t lease_cache_max_age_{0};  // 0 = no cap
 #endif
 #ifdef USE_WIFI_CONNECT_TRIGGER
-  Trigger<> connect_trigger_;
+  void (*on_connect_)(){nullptr};
 #endif
 #ifdef USE_WIFI_DISCONNECT_TRIGGER
-  Trigger<> disconnect_trigger_;
+  void (*on_disconnect_)(){nullptr};
 #endif
 #ifdef USE_WIFI_AP_START_TRIGGER
   void (*on_ap_start_)(){nullptr};
@@ -1122,11 +1156,14 @@ class WiFiComponent final : public Component {
   WifiMinAuthMode min_auth_mode_{WIFI_MIN_AUTH_MODE_WPA2};
   WiFiRetryPhase retry_phase_{WiFiRetryPhase::INITIAL_CONNECT};
   uint8_t num_retried_{0};
+  uint8_t connect_attempts_{0};
   // Index into sta_ array for the currently selected AP configuration (-1 = none selected)
   // Used to access password, manual_ip, priority, EAP settings, and hidden flag
   // int8_t limits to 127 APs (enforced in __init__.py via MAX_WIFI_NETWORKS)
   int8_t selected_sta_index_{-1};
   uint8_t roaming_attempts_{0};
+  // While the driver refuses the scan: the interval since action_started_ of the next ask, else 0
+  uint8_t scan_retry_slot_{0};
 #if defined(USE_ESP32) && defined(USE_WIFI_RUNTIME_ROAMING_SUPPRESSION)
   // Count of active roaming-suppression requests. Incremented/decremented from any task
   // (e.g. audio playback), read in loop(). Roaming scans are paused while non-zero.
@@ -1138,12 +1175,14 @@ class WiFiComponent final : public Component {
   uint8_t num_ipv6_addresses_{0};
 #endif
   bool error_from_callback_{false};
-#if defined(USE_ESP32) && !defined(USE_WIFI_MULTI_SSID)
-  bool scan_driver_filtered_{false};
-  bool is_scan_driver_filtered_() const { return this->scan_driver_filtered_; }
-#else
+#if defined(USE_RP2) || defined(USE_LIBRETINY)
   constexpr bool is_scan_driver_filtered_() const { return false; }
+#else
+  /// Whether the driver filtered the last scan it accepted.
+  bool is_scan_driver_filtered_() const { return this->scan_driver_filtered_; }
 #endif
+  /// SSID the driver filters the next scan by, or nullptr for a full scan. Only ESP32 and ESP8266 call it.
+  const char *scan_driver_filter_() const;
 #if defined(USE_ESP8266) || defined(USE_LIBRETINY)
   // Platform-specific STA state enum, defined in platform cpp file.
   // On ESP8266, written from SDK system context (wifi_event_callback) —
@@ -1189,7 +1228,7 @@ class WiFiComponent final : public Component {
 #if defined(USE_WIFI_CONNECT_TRIGGER) || defined(USE_WIFI_DISCONNECT_TRIGGER)
   bool handled_connected_state_{false};
 #endif
-#if defined(USE_WIFI_AP_START_TRIGGER) || defined(USE_WIFI_AP_STOP_TRIGGER)
+#if defined(USE_WIFI_AP_START_TRIGGER) || defined(USE_WIFI_AP_STOP_TRIGGER) || defined(USE_WIFI_AP_START_LISTENERS)
   bool handled_ap_state_{false};
 #endif
   bool scan_done_{false};
@@ -1213,8 +1252,14 @@ class WiFiComponent final : public Component {
   // DHCP offers the AP's own address; apply_ap_dns_() drops the clients whenever that changes
   bool ap_offers_own_dns_{false};
 #endif
-  bool passive_scan_{false};
+  // Share a byte, both are only used on the main loop
+  bool passive_scan_ : 1 {false};
+  bool scan_driver_filtered_ : 1 {false};
   bool has_saved_wifi_settings_{false};
+  bool configuring_{false};
+  // The networks in use are not the saved ones (wifi.configure without save): fast connect leaves its record alone
+  bool sta_unsaved_{false};
+  bool configure_old_unsaved_{false};
 #ifdef USE_WIFI_11KV_SUPPORT
   bool btm_{false};
   bool rrm_{false};
@@ -1228,8 +1273,7 @@ class WiFiComponent final : public Component {
 #endif
   bool got_ipv4_address_{false};
   bool keep_scan_results_{false};
-  bool has_completed_scan_after_captive_portal_start_{
-      false};  // Tracks if we've completed a scan after captive portal started
+  bool portal_needs_scan_{false};  // No scan has started, or ended with results, since the portal opened
   bool skip_cooldown_next_cycle_{false};
   bool connected_{false};
   bool post_connect_roaming_{true};  // Enabled by default
@@ -1257,7 +1301,7 @@ class WiFiComponent final : public Component {
 #endif
 #endif
   // Last, so the inline network slots do not push the other members past short load offsets
-  StaticVector<WiFiAP, WIFI_NETWORK_COUNT> sta_;
+  NetworkList sta_;
 
  private:
   // Stores a pointer to a string literal (static storage duration).

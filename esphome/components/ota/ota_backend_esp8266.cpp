@@ -33,8 +33,8 @@ static constexpr uint8_t FIRMWARE_MAGIC = 0xE9;
 static constexpr uint8_t GZIP_MAGIC_1 = 0x1F;
 static constexpr uint8_t GZIP_MAGIC_2 = 0x8B;
 
-#ifdef USE_WEBSERVER_OTA
-// Only the web server uploads without an MD5
+#ifdef USE_OTA_WITHOUT_MD5
+// An OTA platform that uploads without an MD5 asked for the image structure check
 static constexpr uint8_t MAX_IMAGE_SEGMENTS = 16;
 static constexpr uint8_t IMAGE_CHECKSUM_SEED = 0xEF;
 // elf2bin's add_crc() writes the image length and CRC here
@@ -66,8 +66,9 @@ OTAResponseTypes ESP8266OTABackend::begin(size_t image_size, OTAType ota_type) {
   if (ota_type != OTA_TYPE_UPDATE_APP) {
     return OTA_RESPONSE_ERROR_UNSUPPORTED_OTA_TYPE;
   }
-  // Handle UPDATE_SIZE_UNKNOWN (0) by calculating available space
-  if (image_size == 0) {
+  // Handle UPDATE_SIZE_UNKNOWN (0) by calculating available space. A chunked http_request download passes SIZE_MAX,
+  // which the sector rounding below would wrap to 0 and start the image at the filesystem
+  if (image_size == 0 || image_size == SIZE_MAX) {
     // Round down to sector boundary: subtract one sector, then mask to sector alignment
     // NOLINTNEXTLINE(readability-static-accessed-through-instance)
     image_size = (ESP.getFreeSketchSpace() - FLASH_SECTOR_SIZE) & ~(FLASH_SECTOR_SIZE - 1);
@@ -149,6 +150,11 @@ void ESP8266OTABackend::set_update_md5(const char *md5) {
 OTAResponseTypes ESP8266OTABackend::write(uint8_t *data, size_t len) {
   if (!this->buffer_) {
     return OTA_RESPONSE_ERROR_UNKNOWN;
+  }
+  // Nothing past the size begin() reserved: with an unknown size (0) that is all the free space up to the filesystem,
+  // and a longer image would be written into it (the Arduino Updater of the other platforms checks this too)
+  if (len > this->image_size_ - this->bytes_received_) {
+    return OTA_RESPONSE_ERROR_ESP8266_NOT_ENOUGH_SPACE;
   }
 
   size_t written = 0;
@@ -289,11 +295,10 @@ OTAResponseTypes ESP8266OTABackend::end() {
       this->abort();
       return OTA_RESPONSE_ERROR_MD5_MISMATCH;
     }
-  } else {
-    // Lenient mode: adjust size to what was actually written
-    // This matches Arduino's Update.end(true) behavior
-    this->image_size_ = actual_size;
   }
+  // The image is what was written: after an unknown size (chunked http_request sets an MD5 too) image_size_ is still
+  // the whole reserved space, and the boot copy would move all of it. Matches Arduino's Update.end(true)
+  this->image_size_ = actual_size;
 
   // Verify firmware header
   if (!this->verify_end_()) {
@@ -350,7 +355,7 @@ bool ESP8266OTABackend::verify_end_() {
     return false;
   }
 
-#ifdef USE_WEBSERVER_OTA
+#ifdef USE_OTA_WITHOUT_MD5
   // No MD5: the segment tables must end exactly at the bytes received
   if (!this->md5_set_) {
     // eboot padded to 4 KB, then the app
@@ -379,7 +384,7 @@ bool ESP8266OTABackend::verify_end_() {
   return true;
 }
 
-#ifdef USE_WEBSERVER_OTA
+#ifdef USE_OTA_WITHOUT_MD5
 // EspClass::getSketchSize()'s walk over the staged image, plus the image checksum
 size_t ESP8266OTABackend::image_end_(size_t offset) {
   image_header_t header;

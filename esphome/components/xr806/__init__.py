@@ -52,6 +52,7 @@ COMPONENT_DATA = LibreTinyComponent(
     board_pins=XR806_BOARD_PINS,
     pin_validation=validate_pin,
     usage_validation=None,
+    manufacturer="XRadio",
     supports_atomics=True,
 )
 
