@@ -48,6 +48,8 @@ CONF_PING_INTERVAL = "ping_interval"
 CONF_HOST_SLEEP = "host_sleep"
 CONF_LOAD_AT_BOOT = "load_at_boot"
 CONF_FIRMWARE_ID = "firmware_id"
+CONF_DIAGNOSE_WLAN_SLEEP = "diagnose_wlan_sleep"
+CONF_WLAN_SLEEP_DIAG_ID = "wlan_sleep_diag_id"
 CONF_TUYA_LOW_POWER = "tuya_low_power"
 CONF_TUYA_ID = "tuya_id"
 CONF_UART_STANDBY_ID = "uart_standby_id"
@@ -78,6 +80,7 @@ StandbyMDNS = ns.class_("StandbyMDNS", cg.Component)
 StandbyOTAGuard = ns.class_("StandbyOTAGuard", cg.Component)
 XR806WiFiKeepalive = ns.class_("XR806WiFiKeepalive", cg.Component)
 XR806WlanFirmwareSwap = ns.class_("XR806WlanFirmwareSwap", cg.Component)
+XR806WlanSleepDiag = ns.class_("XR806WlanSleepDiag", cg.Component)
 StandbyUART = ns.class_("StandbyUART", cg.Component)
 TuyaHost = ns.class_("TuyaHost", cg.Component)
 
@@ -122,6 +125,10 @@ HA_WIFI_FW_KEEPALIVE_SCHEMA = cv.Schema(
         # still leaves time for an OTA update. True: load it at boot; after three starts without a confirmed
         # connection the stock firmware is used until the next update.
         cv.Optional(CONF_LOAD_AT_BOOT, default=False): cv.boolean,
+        # Measuring aid: logs the WLAN core's state around every standby and where the time awake goes
+        # (xr806_wlan_sleep_diag.h)
+        cv.Optional(CONF_DIAGNOSE_WLAN_SLEEP, default=False): cv.boolean,
+        cv.GenerateID(CONF_WLAN_SLEEP_DIAG_ID): cv.declare_id(XR806WlanSleepDiag),
     }
 )
 
@@ -389,6 +396,12 @@ async def to_code(config: ConfigType) -> None:
             if keepalive[CONF_LOAD_AT_BOOT]:
                 cg.add_define("USE_LIBRETINY_POWER_MANAGEMENT_WIFI_FW_AT_BOOT")
                 cg.add_platformio_option("board_build.xr806_wlan_fw_at_boot", "yes")
+            if keepalive[CONF_DIAGNOSE_WLAN_SLEEP]:
+                cg.add_define("USE_LIBRETINY_POWER_MANAGEMENT_WLAN_SLEEP_DIAG")
+                await _participant(
+                    "xr806_wlan_sleep_diag_participant.h",
+                    keepalive[CONF_WLAN_SLEEP_DIAG_ID],
+                )
             await _participant(
                 "xr806_wifi_keepalive.h",
                 keepalive[CONF_ID],

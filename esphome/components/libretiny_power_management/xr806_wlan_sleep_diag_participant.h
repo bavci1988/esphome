@@ -2,18 +2,19 @@
 
 #include "esphome/core/defines.h"
 
-#if defined(USE_XR806) && defined(USE_XR806_WLAN_SLEEP_DIAG)
+#if defined(USE_XR806) && defined(USE_LIBRETINY_POWER_MANAGEMENT_WLAN_SLEEP_DIAG)
 
 #include <cstdint>
 
 #include "esphome/components/libretiny_power_management/standby_controller.h"
 #include "esphome/core/component.h"
 
-namespace esphome::xr806 {
+namespace esphome::libretiny_power_management {
 
-/// xr806: diagnose_wlan_sleep. Prints the WLAN core's state around every standby (wlan_sleep_diag.h) and, from the
-/// second standby on, where the time awake before it went. Registers before the WLAN firmware keepalive, so that
-/// after a hang of the WLAN core it copies the core's state before the keepalive brings the core back.
+/// ha_wifi_fw_keepalive: diagnose_wlan_sleep (XR806). Prints the WLAN core's state around every standby
+/// (xr806_wlan_sleep_diag.h) and, from the second standby on, where the time awake before it went. Registers before
+/// the WLAN firmware keepalive, so that after a hang of the WLAN core it copies the core's state before the keepalive
+/// brings the core back.
 class XR806WlanSleepDiag final : public Component, public libretiny_power_management::StandbyParticipant {
  public:
   void setup() override;
@@ -47,6 +48,6 @@ class XR806WlanSleepDiag final : public Component, public libretiny_power_manage
   uint32_t attempts_{0};
 };
 
-}  // namespace esphome::xr806
+}  // namespace esphome::libretiny_power_management
 
-#endif  // USE_XR806_WLAN_SLEEP_DIAG
+#endif  // USE_LIBRETINY_POWER_MANAGEMENT_WLAN_SLEEP_DIAG

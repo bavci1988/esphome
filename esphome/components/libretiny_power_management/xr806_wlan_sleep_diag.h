@@ -1,14 +1,13 @@
 #pragma once
 
-// Diagnostics for WLAN core hangs during standby (xr806: diagnose_wlan_sleep: true), with the WLAN firmware
-// keepalive of libretiny_power_management. Called by XR806WlanSleepDiag (wlan_sleep_diag_participant.h). Before every
-// standby and after every wake, the WLAN core's timer list, clock and event words are read through the firmware (MIB 9)
-// and printed together with the wake result, the time asleep and the driver's frame counters, so one long run holds
-// everything.
+// Diagnostics for WLAN core hangs during standby (ha_wifi_fw_keepalive: diagnose_wlan_sleep: true on XR806). Called
+// by XR806WlanSleepDiag (xr806_wlan_sleep_diag_participant.h). Before every standby and after every wake, the WLAN
+// core's timer list, clock and event words are read through the firmware (MIB 9) and printed together with the wake
+// result, the time asleep and the driver's frame counters, so one long run holds everything.
 
 #include "esphome/core/defines.h"
 
-#if defined(USE_XR806) && defined(USE_XR806_WLAN_SLEEP_DIAG)
+#if defined(USE_XR806) && defined(USE_LIBRETINY_POWER_MANAGEMENT_WLAN_SLEEP_DIAG)
 
 #include <cinttypes>
 #include <cstdint>
@@ -18,7 +17,7 @@
 #include <malloc.h>
 
 #ifndef USE_LIBRETINY_POWER_MANAGEMENT_WIFI_KEEPALIVE
-#error "xr806: diagnose_wlan_sleep needs power_management: ha_wifi_fw_keepalive"
+#error "diagnose_wlan_sleep needs the WLAN firmware keepalive (ha_wifi_fw_keepalive)"
 #endif
 
 #include <xr806_wlan_keepalive.h>
@@ -35,7 +34,7 @@ extern volatile int skb_tx_cnt;
 void heap_get_space(uint8_t **start, uint8_t **end, uint8_t **current);
 }
 
-namespace esphome::xr806::wlan_sleep_diag {
+namespace esphome::libretiny_power_management::wlan_sleep_diag {
 
 // The standby controller runs from RAM; the diagnostics are only called before and after standby, so their code
 // goes to flash and leaves the RAM to the heap.
@@ -543,6 +542,6 @@ XR806_DIAG_FLASH inline void after_wake(bool refused, uint32_t reason) {
     print_capture(hung);
 }
 
-}  // namespace esphome::xr806::wlan_sleep_diag
+}  // namespace esphome::libretiny_power_management::wlan_sleep_diag
 
-#endif  // USE_XR806_WLAN_SLEEP_DIAG
+#endif  // USE_LIBRETINY_POWER_MANAGEMENT_WLAN_SLEEP_DIAG

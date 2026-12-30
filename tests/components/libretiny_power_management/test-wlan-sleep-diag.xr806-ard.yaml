@@ -1,0 +1,20 @@
+# WLAN sleep diagnostics on top of the Home Assistant keepalive by the WLAN firmware (fork measuring aid)
+wifi:
+  ssid: MySSID
+  password: password1
+  power_save_mode: light
+
+api:
+  encryption:
+    key: "pz9e6sCcYa7KLRn94ZBPVEnoRBrE6XrJtg3Lbb6pfpM="
+
+ota:
+  - platform: esphome
+
+power_management:
+  - platform: libretiny_power_management
+    wake_after: 270s
+    sleep_interval: 3
+    ha_wifi_fw_keepalive:
+      ping_interval: 10s
+      diagnose_wlan_sleep: true

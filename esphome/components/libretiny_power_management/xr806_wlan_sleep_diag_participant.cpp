@@ -1,6 +1,6 @@
-#include "wlan_sleep_diag_participant.h"
+#include "xr806_wlan_sleep_diag_participant.h"
 
-#if defined(USE_XR806) && defined(USE_XR806_WLAN_SLEEP_DIAG)
+#if defined(USE_XR806) && defined(USE_LIBRETINY_POWER_MANAGEMENT_WLAN_SLEEP_DIAG)
 
 #include <cinttypes>
 
@@ -8,9 +8,9 @@
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
-#include "wlan_sleep_diag.h"
+#include "xr806_wlan_sleep_diag.h"
 
-namespace esphome::xr806 {
+namespace esphome::libretiny_power_management {
 
 ESPHOME_LOG_TAG(TAG, "xr806.wlan_diag");
 
@@ -83,6 +83,6 @@ void XR806WlanSleepDiag::log_awake_() const {
            at(this->idle_ms_), at(this->attempt_ms_), this->attempts_, at(this->commit_ms_));
 }
 
-}  // namespace esphome::xr806
+}  // namespace esphome::libretiny_power_management
 
-#endif  // USE_XR806_WLAN_SLEEP_DIAG
+#endif  // USE_LIBRETINY_POWER_MANAGEMENT_WLAN_SLEEP_DIAG
