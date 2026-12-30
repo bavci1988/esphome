@@ -70,11 +70,10 @@ class TuyaLowPowerUART final : public TuyaUARTTransport {
   void send_datapoint_write(uint8_t datapoint_id, TuyaDatapointType datapoint_type, const uint8_t *data, size_t len,
                             bool forced) override;
   void write_dropped(uint8_t datapoint_id) override {
-    if (this->lp_session_.synchronized()) {
+    if (this->lp_session_.synchronized())
       TuyaUARTTransport::write_dropped(datapoint_id);
-    } else {
+    else
       this->lp_unreported_writes_.set(datapoint_id);  // Restored when the resync does not report it
-    }
   }
   void handle_low_power_command_(uint8_t command, uint8_t version, const uint8_t *data, size_t len);
   void send_low_power_raw_command_(const TuyaCommand &command);
