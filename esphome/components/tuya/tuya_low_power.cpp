@@ -369,10 +369,11 @@ void TuyaLowPowerUART::send_low_power_network_() {
       return;
     }
   }
-  if (this->lp_v3_ && !v3_state)
+  if (this->lp_v3_ && !v3_state) {
     this->send_empty_command_(LP_NETWORK_CMD);
-  else
+  } else {
     this->send_command_({.cmd = cmd, .payload = {status}});
+  }
 }
 
 void TuyaLowPowerUART::send_low_power_time_(uint8_t command) {
