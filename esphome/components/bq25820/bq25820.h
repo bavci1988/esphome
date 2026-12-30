@@ -64,12 +64,8 @@ class BQ25820Component final : public PollingComponent, public i2c::I2CDevice {
   void update() override;
 
 #ifdef USE_BQ25820_SENSOR
-  SUB_SENSOR(vbat)
-  SUB_SENSOR(vsys)
-  SUB_SENSOR(vac)
-  SUB_SENSOR(ibat)
-  SUB_SENSOR(iac)
-  SUB_SENSOR(temp_in_c)
+  SUB_SENSORS((vbat, "Battery Voltage"), (vsys, "System Voltage"), (vac, "Input Voltage"), (ibat, "Battery Current"),
+              (iac, "Input Current"), (temp_in_c, "Temperature"))
   // TS thermistor B-parameter fit: 1/T = a + b * ln(R_ntc / R_pullup), from code generation
   void set_ntc_calibration(float a, float b) {
     this->ntc_a_ = a;
@@ -82,7 +78,6 @@ class BQ25820Component final : public PollingComponent, public i2c::I2CDevice {
 #endif
 
  protected:
-  BQ25820Config load_config_() const;
   bool watchdog_enabled_() const;
   bool write_config_registers_();
   /// Writes the configuration, then polls again once the ADC has converted

@@ -396,6 +396,12 @@ bool StandbyController::commit_(void *arg) {
 }
 
 void StandbyController::attempt_standby_() {
+  // Work due sooner than the shortest sleep runs first. Checked before the participants are prepared, so the attempt
+  // simply comes a few loop passes later: cancelling them costs a new quiet interval, and an MCU asked again.
+  // Intervals in whole seconds keep the same phase to wakes in whole seconds, so this would hit cycle after cycle.
+  const optional<uint32_t> due_work = App.scheduler.next_schedule_in(millis());
+  if (due_work.has_value() && *due_work < MIN_TIMER_MS)
+    return;
   this->busy_ = true;
   auto &p = standby_policy();
   p.set_scheduler_idle(false);
@@ -434,7 +440,7 @@ void StandbyController::attempt_standby_() {
   config.timer_ms = this->timer_left_ms();
   const optional<uint32_t> next_work = App.scheduler.next_schedule_in(millis());
   if (next_work.has_value() && *next_work < MIN_TIMER_MS) {
-    // Work is due sooner than the shortest sleep: let the scheduler run it, then try again
+    // Work that preparing the participants took long enough for: let the scheduler run it, then try again
     this->cancel_prepared_(prepared);
     this->state_.postpone();
     this->busy_ = false;

@@ -4,10 +4,10 @@ esphome:
 
 xr806:
   board: wxu
-  # Until a LibreTiny release has XR806 (libretiny-eu/libretiny#462)
+  # Until a LibreTiny release has XR806 (libretiny-eu/libretiny#462) and the light sleep API (#461)
   framework:
     version: 1.14.0
-    source: https://github.com/bavci1988/libretiny.git#pr/xr806-family-v2
+    source: https://github.com/bavci1988/libretiny.git#pr/xr806-light-sleep
 
 logger:
   level: VERY_VERBOSE
