@@ -58,6 +58,13 @@ class TuyaLowPowerUART final : public TuyaUARTTransport {
     }
   }
   void handle_low_power_command_(uint8_t command, uint8_t version, const uint8_t *data, size_t len);
+  void parse_low_power_datapoints_(const uint8_t *data, size_t len) {
+    // After an MCU restart the reports would overwrite the values the children saved, so they restore them first
+    if (this->init_state_ == TuyaInitState::INIT_DATAPOINT && this->lp_mcu_ready_ &&
+        !std::exchange(this->lp_children_set_up_, true))
+      this->mark_initialized_();
+    this->parse_datapoints_(data, len);
+  }
   void send_low_power_raw_command_(const TuyaCommand &command);
   void send_low_power_direct_(uint8_t command, const uint8_t *data, size_t len);
   // The list lives on the stack, so short replies need no heap
@@ -127,8 +134,9 @@ class TuyaLowPowerUART final : public TuyaUARTTransport {
   bool lp_v3_pushes_{false};      // The MCU sent a report nobody asked for, so the status poll is not needed
   bool lp_v3_late_reply_{false};  // A CMD06/CMD08 was given up on: the next CMD07 may be its late answer
   bool lp_mcu_wake_pulse_active_{false};
-  bool lp_mcu_ready_{false};  // on_mcu_ready ran
-  int8_t lp_wake_input_{-1};  // wk in the host's pin numbering
+  bool lp_mcu_ready_{false};        // on_mcu_ready ran
+  bool lp_children_set_up_{false};  // The children's on-initialized callbacks ran for this sync
+  int8_t lp_wake_input_{-1};        // wk in the host's pin numbering
   TuyaLowPowerHost *lp_host_{nullptr};
   // Why sleep was last refused, nullptr when allowed; logged when it changes
   const LogString *lp_sleep_blocked_{nullptr};
