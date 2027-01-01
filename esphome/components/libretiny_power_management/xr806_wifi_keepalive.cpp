@@ -342,9 +342,12 @@ void XR806WiFiKeepalive::arm(uint32_t timer_ms) {
   if (!this->start_firmware_()) {
     // The frames hold Noise nonces: send them now so both sides stay in step.
     ESP_LOGW(TAG, "Firmware refused the keepalive configuration");
-    xr806_keepalive_stop();
     // A failed send closes the connection itself; nothing is armed either way.
-    (void) this->send_unsent_(0);
+    if (xr806_keepalive_stop()) {
+      (void) this->send_unsent_(0);
+    } else {
+      this->close_("could not stop the firmware keepalive");
+    }
     this->burst_ms_ = millis();
     this->client_ = nullptr;
     return;
@@ -395,7 +398,8 @@ void XR806WiFiKeepalive::disarm(const StandbyResume *event) {
     if (state.in_flight || sent_so_far + 2 < expected)
       xr806_keepalive_log_timers();
   }
-  xr806_keepalive_stop();
+  // A firmware that did not stop may still send on the connection, so lwIP must not take it over
+  const bool stopped = xr806_keepalive_stop();
   ok = ok && xr806_keepalive_read_state(&state);
 
   ESP_LOGD(TAG,
@@ -420,6 +424,8 @@ void XR806WiFiKeepalive::disarm(const StandbyResume *event) {
     ESP_LOGI(TAG, "The API connection is gone");
   } else if (!ok) {
     this->close_("could not read the firmware state");
+  } else if (!stopped) {
+    this->close_("could not stop the firmware keepalive");
   } else if (sent > this->frame_count_ || (state.in_flight && sent == this->frame_count_) ||
              advanced != sent * this->frame_len_) {
     this->close_("the firmware state does not match the frames");
