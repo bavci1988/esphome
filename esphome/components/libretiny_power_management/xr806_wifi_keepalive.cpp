@@ -379,6 +379,8 @@ void XR806WiFiKeepalive::disarm(const StandbyResume *event) {
     xr806_keepalive_host_awake();
 
   // A frame in flight is counted once its ACK arrives; the firmware only handles ACKs while the keepalive is on.
+  // One still unacknowledged after the wait is the first frame the host sends below, with the same sequence number
+  // and bytes: a plain TCP retransmission, which Home Assistant drops if its ACK was what got lost.
   xr806_keepalive_state_t state{};
   bool ok = xr806_keepalive_read_state(&state);
   const uint32_t wait_start = millis();
@@ -418,9 +420,8 @@ void XR806WiFiKeepalive::disarm(const StandbyResume *event) {
     ESP_LOGI(TAG, "The API connection is gone");
   } else if (!ok) {
     this->close_("could not read the firmware state");
-  } else if (state.in_flight) {
-    this->close_("a frame is still unacknowledged");
-  } else if (sent > this->frame_count_ || advanced != sent * this->frame_len_) {
+  } else if (sent > this->frame_count_ || (state.in_flight && sent == this->frame_count_) ||
+             advanced != sent * this->frame_len_) {
     this->close_("the firmware state does not match the frames");
   } else if (xr806_offload_advance(this->fd_, sent * this->frame_len_) != 0) {
     this->close_("lwIP could not take over the sequence numbers");
@@ -432,8 +433,9 @@ void XR806WiFiKeepalive::disarm(const StandbyResume *event) {
     // wait here
     if (event != nullptr && !event->refused)
       this->await_peer_message_();
-    ESP_LOGD(TAG, "Resynced: lwIP sequence +%" PRIu32 " bytes, %" PRIu32 " held frames sent by the host",
-             sent * this->frame_len_, this->frame_count_ - sent);
+    ESP_LOGD(TAG, "Resynced: lwIP sequence +%" PRIu32 " bytes, %" PRIu32 " held frames sent by the host%s",
+             sent * this->frame_len_, this->frame_count_ - sent,
+             state.in_flight ? LOG_STR_LITERAL(", the unacknowledged one again") : LOG_STR_LITERAL(""));
   }
   this->client_ = nullptr;
 }

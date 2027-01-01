@@ -23,8 +23,8 @@ namespace esphome::libretiny_power_management {
 /// Before the sleep the API encrypts a list of frames as usual; LibreTiny's write capture keeps them, and they go to
 /// the firmware's keepalive with lwIP's sequence numbers. The firmware sends frame k after Home Assistant
 /// acknowledged k frames, one per period. After the wake the frames the firmware sent move lwIP's sequence numbers,
-/// and the others are sent, so the Noise counters of both sides match again. Anything unexpected closes the
-/// connection.
+/// and the others are sent, so the Noise counters of both sides match again; a frame still unacknowledged is sent
+/// again by the host. Anything unexpected closes the connection.
 ///
 /// As a participant it registers before the other network participants, so after a hang of the WLAN core in standby
 /// it brings the core back before they use the driver.
