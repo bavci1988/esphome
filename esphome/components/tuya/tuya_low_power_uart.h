@@ -98,6 +98,7 @@ class TuyaLowPowerUART final : public TuyaUARTTransport {
   const LogString *low_power_link_blocker_(bool in_frame_handler = false) const;
   void log_low_power_sleep_blocker_(const LogString *blocker);
   const LogString *low_power_standby_blocker_() const;
+  bool low_power_recovery_sleep_() const;
   void update_low_power_sleep_lock_();
   bool flush_low_power_();
   void fail_low_power_transport_(const LogString *reason);
@@ -145,7 +146,7 @@ class TuyaLowPowerUART final : public TuyaUARTTransport {
   uint32_t lp_cmd38_cooldown_ms_{0};  // Last busy answer for a cancelled preflight
   uint32_t lp_cmd38_retry_ms_{0};     // Last deferred grant that had to stop the network services
   uint32_t lp_v3_offer_ms_{0};
-  uint32_t lp_v3_idle_since_ms_{0};  // Last byte in either direction
+  uint32_t lp_idle_since_ms_{0};  // Last byte in either direction
   TuyaLowPowerStandbyState lp_standby_{};
   // Network services are being stopped before a sleep request is answered
   bool lp_cmd38_pending_ : 1 {false};

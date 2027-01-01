@@ -15,11 +15,14 @@ namespace esphome::tuya {
 ///   returns false once on purpose right after it sent CMD12/01; after every false return, call
 ///   low_power_standby_cancelled() and try again later.
 /// - After a standby, call low_power_standby_resumed() and clear the own standby request.
+/// - While the MCU does not answer, the hub also requests standby on its own, without the MCU's consent, and
+///   reports the link as synchronized for that time. The platform's timer or the MCU's wake line ends it, so a
+///   platform must also wake on a timer: with the wake line alone, it could sleep until the MCU wakes it.
 /// - Everything runs on the main loop thread.
 /// Without a host every sleep request of the MCU is answered with "busy".
 class TuyaLowPowerHost {
  public:
-  /// Whether the MCU link is idle and in sync, so sleep is allowed from its side.
+  /// Whether sleep is allowed from the MCU link's side: it is idle and in sync, or the MCU does not answer.
   virtual void set_mcu_synchronized(bool synchronized) = 0;
   /// An update is being written, so the module must stay awake.
   virtual bool ota_busy() const = 0;
