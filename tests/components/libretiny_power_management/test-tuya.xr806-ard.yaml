@@ -1,0 +1,26 @@
+# A Tuya MCU decides when the module sleeps (TRV16)
+packages:
+  uart: !include ../../test_build_components/common/uart/xr806-ard.yaml
+
+wifi:
+  ssid: MySSID
+  password: password1
+  power_save_mode: light
+
+api:
+
+ota:
+  - platform: esphome
+
+tuya:
+  id: tuya_mcu
+  uart_id: uart_bus
+  protocol: low_power
+
+power_management:
+  - platform: libretiny_power_management
+    wake_after: 3s
+    sleep_interval: 3
+    tuya_low_power:
+      tuya_id: tuya_mcu
+      uart_id: uart_bus

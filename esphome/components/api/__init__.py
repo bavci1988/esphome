@@ -70,6 +70,7 @@ from esphome.cpp_generator import (
     MockObj,
     TemplateArgsType,
 )
+import esphome.final_validate as fv
 from esphome.helpers import fnv1_hash
 from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
 from esphome.types import ConfigFragmentType, ConfigType
@@ -197,6 +198,16 @@ DEFAULT_REBOOT_TIMEOUT = "15min"
 DEFAULT_BATCH_DELAY = "100ms"
 DEFAULT_LISTEN_BACKLOG = 4
 DEFAULT_KEEPALIVE = "60s"
+
+
+def configured_reboot_timeout() -> cv.TimePeriod | None:
+    """Return how long the device waits for an API client before it reboots, for final validation.
+
+    None without api; 0 when it never reboots.
+    """
+    if (config := fv.full_config.get().get(DOMAIN)) is None:
+        return None
+    return config[CONF_REBOOT_TIMEOUT]
 
 
 def _register_provisioning_source(config: ConfigType) -> ConfigType:
@@ -533,6 +544,7 @@ CONFIG_SCHEMA = cv.All(
                 rtl87xx=4,  # Moderate RAM, BSD-style sockets
                 host=4,  # Abundant resources
                 ln882x=4,  # Moderate RAM
+                xr806=4,  # Moderate RAM
                 nrf52=4,  # ~256KB RAM, BSD sockets
             ): cv.int_range(min=1, max=10),
             cv.SplitDefault(
@@ -544,6 +556,7 @@ CONFIG_SCHEMA = cv.All(
                 rtl87xx=5,  # Moderate RAM
                 host=8,  # Abundant resources
                 ln882x=5,  # Moderate RAM
+                xr806=5,  # Moderate RAM
                 nrf52=4,  # ~256KB RAM, BSD sockets, Thread (single HA controller)
             ): cv.int_range(min=1, max=20),
             # Max queued messages per connection, and 2 KB of backlog per slot up
@@ -559,6 +572,7 @@ CONFIG_SCHEMA = cv.All(
                 rtl87xx=8,  # Moderate RAM
                 host=16,  # Abundant resources
                 ln882x=8,  # Moderate RAM
+                xr806=8,  # Moderate RAM
             ): cv.int_range(min=1, max=64),
         }
     ).extend(cv.COMPONENT_SCHEMA),

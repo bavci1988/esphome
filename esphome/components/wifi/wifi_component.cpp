@@ -737,7 +737,8 @@ void WiFiComponent::setup() {
   }
 #endif
 
-  // Here, not in start(): every wifi.enable() runs start(), and each make_preference() call allocates
+  // Once, before any enable: a start() from enable() would allocate new preference backends, and after a saved
+  // network was loaded it would read other keys. wifi.configure may also set a network before the first start().
   uint32_t hash = this->has_sta() ? App.get_config_version_hash() : 88491487UL;
 
   this->pref_ = global_preferences->make_preference<wifi::SavedWifiSettings>(hash, true);
@@ -1079,9 +1080,9 @@ void WiFiComponent::loop() {
 
     if (this->reboot_timeout_ != 0 && now - this->last_connected_ > this->reboot_timeout_) {
       bool suppress = false;
-#if defined(USE_WIFI_AP) && (defined(USE_RTL87XX) || defined(USE_LN882X))
-      // The Realtek driver reports no stations and the Lightning one is unverified, so a running fallback AP
-      // holds the reboot there as it always did
+#if defined(USE_WIFI_AP) && (defined(USE_RTL87XX) || defined(USE_LN882X) || defined(USE_XR806))
+      // The Realtek and XRadio drivers report no stations and the Lightning one is unverified, so a running
+      // fallback AP holds the reboot there as it always did
       suppress = this->ap_setup_;
 #elif defined(USE_WIFI_AP)
       // A station on the fallback AP is using the device
@@ -1383,6 +1384,14 @@ void WiFiComponent::store_wifi_sta(const char *ssid, const char *password) {
   SavedWifiSettings save{};  // zero-initialized - all bytes set to \0, guaranteeing null termination
   strncpy(save.ssid, ssid, sizeof(save.ssid) - 1);              // max 32 chars, byte 32 remains \0
   strncpy(save.password, password, sizeof(save.password) - 1);  // max 64 chars, byte 64 remains \0
+#ifdef USE_WIFI_FAST_CONNECT
+  // The saved access point and channel belong to the network saved before; the next start must not use them
+  SavedWifiFastConnectSettings cleared{};
+  cleared.ap_index = -1;
+  // Written out before the credentials, so no reset in between leaves the new network with the old record
+  if (this->fast_connect_pref_.save(&cleared))
+    this->fast_connect_pref_.sync();
+#endif
   // ensure it's written immediately
   if (!this->pref_.save(&save) || !this->pref_.sync()) {
     ESP_LOGW(TAG, "Saving the network failed");
@@ -2725,8 +2734,11 @@ bool WiFiComponent::load_fast_connect_settings_(WiFiAP &params) {
   SavedWifiFastConnectSettings fast_connect_save{};
 
   if (this->fast_connect_pref_.load(&fast_connect_save)) {
+    // Cleared by save_wifi_sta(): the access point belongs to the network saved before
+    if (fast_connect_save.ap_index < 0)
+      return false;
     // Validate saved AP index
-    if (fast_connect_save.ap_index < 0 || static_cast<size_t>(fast_connect_save.ap_index) >= this->sta_.size()) {
+    if (static_cast<size_t>(fast_connect_save.ap_index) >= this->sta_.size()) {
       ESP_LOGW(TAG, "AP index out of bounds");
       return false;
     }

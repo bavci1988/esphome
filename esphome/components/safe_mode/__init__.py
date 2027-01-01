@@ -52,6 +52,17 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
+def boot_is_good_after() -> cv.TimePeriod | None:
+    """Return the time after which safe_mode counts a boot as good; None without an enabled safe_mode.
+
+    For code generation, e.g. a component that must not sleep or stop the network before then.
+    """
+    config = CORE.config.get(DOMAIN)
+    if config is None or config[CONF_DISABLED]:
+        return None
+    return config[CONF_BOOT_IS_GOOD_AFTER]
+
+
 automation.register_apply_action(
     "safe_mode.mark_successful",
     cv.Schema(
