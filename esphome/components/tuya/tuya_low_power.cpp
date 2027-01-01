@@ -351,7 +351,7 @@ void TuyaLowPowerUART::process_command_queue() {
 // Sends one frame right away, outside the queue: ACKs and time replies must not wait behind a write.
 void TuyaLowPowerUART::send_low_power_direct_(uint8_t command, const uint8_t *data, size_t len) {
   this->reader_.drop_kept();  // A partial frame kept by an idle flush must not merge into the reply
-  this->lp_v3_idle_since_ms_ = App.get_loop_component_start_time();
+  this->lp_idle_since_ms_ = App.get_loop_component_start_time();
   this->send_frame_(static_cast<TuyaCommandType>(command), data, len);
 }
 
