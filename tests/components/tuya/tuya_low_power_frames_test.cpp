@@ -734,6 +734,72 @@ TEST_F(TuyaLowPowerSleep, VersionZeroUnexpectedWakeReadsTheStateAgain) {
   EXPECT_EQ(this->sent_(), (Frames{{0x38, 0x00, 0x00}}));
 }
 
+TEST_F(TuyaLowPowerSleep, VersionZeroSleepsBetweenTheSlowProductQueries) {
+  this->sync_version_zero_(V0_SLEEP_PRODUCT);
+  this->tuya_.set_boolean_datapoint_value(1, false);
+  this->step_(1000);
+  EXPECT_EQ(this->sent_(), (Frames{{0x09, 0x01, 0x01, 0x00, 0x01, 0x00}}));
+  // No ACK: five quick product queries keep the module awake, the sixth starts the slow ones
+  this->step_(2500);
+  for (uint32_t now = 3000; now <= 5500; now += 500) {
+    this->step_(now);
+    EXPECT_EQ(this->sent_(), (Frames{{0x01}}));
+    EXPECT_FALSE(this->host_.standby);
+  }
+  EXPECT_FALSE(this->host_.synchronized);
+  // After 2 s without a byte the module sleeps until a timer or the MCU's wake line wakes it
+  this->step_(7499);
+  EXPECT_FALSE(this->host_.standby);
+  this->step_(7500);
+  EXPECT_TRUE(this->host_.standby);
+  EXPECT_TRUE(this->host_.synchronized);
+  EXPECT_TRUE(this->tuya_.low_power_prepare_for_standby());
+  EXPECT_TRUE(this->sent_().empty());  // No CMD12/01: the MCU gave no consent
+
+  // The MCU speaks on its own: the module stays awake and asks again
+  this->receive_(8000, {0x00, 0x05, {0x01, 0x01, 0x00, 0x01, 0x00}});
+  EXPECT_FALSE(this->host_.standby);
+  EXPECT_FALSE(this->tuya_.low_power_prepare_for_standby());
+  EXPECT_EQ(this->sent_(), (Frames{{0x05, 0x00, 0x01}, {0x01}}));
+  this->step_(8500);
+  EXPECT_EQ(this->sent_(), (Frames{{0x01}}));
+  this->step_(10500);
+  EXPECT_TRUE(this->host_.standby);
+
+  // A declined standby attempt: the next request waits for a new listening time
+  this->tuya_.low_power_standby_cancelled();
+  EXPECT_FALSE(this->host_.standby);
+  this->step_(12499);
+  EXPECT_FALSE(this->host_.standby);
+  this->step_(12500);
+  EXPECT_TRUE(this->host_.standby);
+
+  // The MCU's wake line, long before the next slow query is due: the module asks at once and listens again
+  this->tuya_.low_power_standby_resumed(true, true);
+  this->host_.standby = false;
+  EXPECT_TRUE(this->sent_().empty());
+  this->step_(13000);
+  EXPECT_EQ(this->sent_(), (Frames{{0x01}}));
+  this->step_(14999);
+  EXPECT_FALSE(this->host_.standby);
+  this->step_(15000);
+  EXPECT_TRUE(this->host_.standby);
+
+  // A timer wake: no CMD12/00, and the next query goes out at once
+  this->tuya_.low_power_standby_resumed(false, false);
+  this->host_.standby = false;
+  EXPECT_TRUE(this->sent_().empty());
+  this->step_(280000);
+  EXPECT_EQ(this->sent_(), (Frames{{0x01}}));
+  EXPECT_FALSE(this->host_.standby);
+
+  // The MCU answers: the recovery goes on as usual and the module stays awake until the MCU is in sync
+  this->receive_(280100, {0x00, 0x01, bytes(V0_SLEEP_PRODUCT)});
+  this->step_(282200);
+  EXPECT_FALSE(this->host_.standby);
+  EXPECT_FALSE(this->host_.synchronized);
+}
+
 TEST_F(TuyaLowPowerSleep, VersionZeroWakesTheMcuForEachCommand) {
   FakePin pin;
   this->host_.wake_output = &pin;

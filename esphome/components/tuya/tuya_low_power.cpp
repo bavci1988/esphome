@@ -429,7 +429,7 @@ void TuyaLowPowerUART::send_low_power_direct_(uint8_t command, const uint8_t *da
   if (total > 65535)
     return;
   this->reader_.drop_kept();  // A partial frame kept by an idle flush must not merge into the reply
-  this->lp_v3_idle_since_ms_ = App.get_loop_component_start_time();
+  this->lp_idle_since_ms_ = App.get_loop_component_start_time();
   const uint8_t header[] = {0x55, 0xAA, 0x00, command, static_cast<uint8_t>(total >> 8), static_cast<uint8_t>(total)};
   const uint8_t checksum = sum_bytes(header, sizeof(header)) + sum_bytes(data, len) + sum_bytes(tail, tail_len);
   // Like send_frame_(): a UART debug action run inside the write only queues
