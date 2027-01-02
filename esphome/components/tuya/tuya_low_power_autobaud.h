@@ -1,12 +1,10 @@
 #pragma once
 
-// Finds the baud rate of a low-power Tuya MCU (9600 or 115200), testable on the host without ESPHome.
+// Finds the baud rate of a low-power Tuya MCU (9600 or 115200), testable on the host.
 // Each probe sends CMD01 at one rate; only a product info answer locks that rate.
 // Any other frame keeps the current rate and asks for the product info again once the MCU pauses.
 #include <cstddef>
 #include <cstdint>
-
-#include "tuya_low_power.h"
 
 namespace esphome::tuya {
 
@@ -88,25 +86,7 @@ class TuyaLowPowerAutoBaud {
   /// the MCU is awake: the product query goes out again at this rate once the MCU pauses, at the fast pace. A product
   /// info that follows in the same read still locks. The loop reads frames before it polls probe_due(), so a frame
   /// read in the pass in which the timeout ends still counts for the current rate.
-  bool frame_received(uint8_t command, const uint8_t *payload, size_t len, uint32_t now) {
-    if (this->state_ != State::STATE_SEARCHING || !this->waiting_)
-      return false;
-    if (command == 0x01) {
-      // An empty CMD01 is the module's own probe, echoed from TX to RX
-      if (len == 0)
-        return false;
-      TuyaLowPowerProductInfo product{};
-      if (product.parse(payload, len)) {
-        this->state_ = State::STATE_LOCKED;
-        this->waiting_ = false;
-        return true;
-      }
-    }
-    this->rate_proven_ = true;
-    this->heard_at_ms_ = now;
-    this->silent_probes_ = 0;
-    return false;
-  }
+  bool frame_received(uint8_t command, const uint8_t *payload, size_t len, uint32_t now);
 
  protected:
   enum class State : uint8_t { STATE_OFF, STATE_ENABLED, STATE_SEARCHING, STATE_LOCKED };
