@@ -2,7 +2,7 @@
 
 #ifdef USE_TUYA_LOW_POWER_AUTO_BAUD
 
-#include "tuya_low_power_uart.h"
+#include "tuya_low_power.h"
 
 #include <cinttypes>
 
@@ -20,6 +20,27 @@ namespace esphome::tuya {
 
 ESPHOME_LOG_TAG(TAG, "tuya");  // dump_config, like the lines around it
 ESPHOME_LOG_TAG(LP_TAG, "tuya.low_power");
+
+// In the .cpp: tuya_low_power.h includes this header, and the product info parser lives there
+bool TuyaLowPowerAutoBaud::frame_received(uint8_t command, const uint8_t *payload, size_t len, uint32_t now) {
+  if (this->state_ != State::STATE_SEARCHING || !this->waiting_)
+    return false;
+  if (command == 0x01) {
+    // An empty CMD01 is the module's own probe, echoed from TX to RX
+    if (len == 0)
+      return false;
+    TuyaLowPowerProductInfo product{};
+    if (product.parse(payload, len)) {
+      this->state_ = State::STATE_LOCKED;
+      this->waiting_ = false;
+      return true;
+    }
+  }
+  this->rate_proven_ = true;
+  this->heard_at_ms_ = now;
+  this->silent_probes_ = 0;
+  return false;
+}
 
 bool TuyaLowPowerUART::start_low_power_autobaud_() {
   if (!this->lp_autobaud_.enabled())

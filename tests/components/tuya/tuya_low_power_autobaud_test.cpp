@@ -52,22 +52,22 @@ TEST(TuyaLowPowerAutoBaud, StartsAtTheConfiguredRate) {
 
 struct ProductCase {
   const char *name;
-  uint8_t command;
   std::string payload;
+  uint8_t command;
   bool locks;
 };
 
 // Only a product info that the product parser accepts locks; any other frame keeps the rate and probes again
 TEST(TuyaLowPowerAutoBaud, LocksOnlyOnProductInfo) {
   const ProductCase cases[] = {
-      {"version 0", 0x01, R"({"p":"abcdefgh","v":"1.0.0","m":0})", true},
-      {"version 3", 0x01, R"({"p":"kmzavs7l2zpvjcqr","v":"1.0.9","m":2,"mt":10,"n":0,"mwkpt":50})", true},
-      {"empty JSON", 0x01, "{}", false},
-      {"no version", 0x01, R"({"p":"abcdefgh"})", false},
-      {"too short", 0x01, "{", false},
-      {"not JSON", 0x01, "abcdefghijk}", false},
-      {"PID too long", 0x01, R"({"p":")" + std::string(49, 'a') + R"(","v":"1.0.0"})", false},
-      {"other command", 0x05, PRODUCT, false},
+      {"version 0", R"({"p":"abcdefgh","v":"1.0.0","m":0})", 0x01, true},
+      {"version 3", R"({"p":"kmzavs7l2zpvjcqr","v":"1.0.9","m":2,"mt":10,"n":0,"mwkpt":50})", 0x01, true},
+      {"empty JSON", "{}", 0x01, false},
+      {"no version", R"({"p":"abcdefgh"})", 0x01, false},
+      {"too short", "{", 0x01, false},
+      {"not JSON", "abcdefghijk}", 0x01, false},
+      {"PID too long", R"({"p":")" + std::string(49, 'a') + R"(","v":"1.0.0"})", 0x01, false},
+      {"other command", PRODUCT, 0x05, false},
   };
   for (const auto &c : cases) {
     SCOPED_TRACE(c.name);

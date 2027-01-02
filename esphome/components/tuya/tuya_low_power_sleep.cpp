@@ -2,7 +2,7 @@
 
 #ifdef USE_TUYA_LOW_POWER
 
-#include "tuya_low_power_uart.h"
+#include "tuya_low_power.h"
 
 #include "esphome/core/application.h"
 #include "esphome/core/log.h"
