@@ -25,7 +25,7 @@ ESPHOME_LOG_TAG(LP_TAG, "tuya.low_power");
 bool TuyaLowPowerAutoBaud::frame_received(uint8_t command, const uint8_t *payload, size_t len, uint32_t now) {
   if (this->state_ != State::STATE_SEARCHING || !this->waiting_)
     return false;
-  if (command == 0x01) {
+  if (command == LP_CMD_PRODUCT) {
     // An empty CMD01 is the module's own probe, echoed from TX to RX
     if (len == 0)
       return false;
