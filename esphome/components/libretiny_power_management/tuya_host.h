@@ -5,7 +5,7 @@
 #if defined(USE_LIBRETINY_POWER_MANAGEMENT) && defined(USE_LIBRETINY_POWER_MANAGEMENT_TUYA)
 
 #include "esphome/components/libretiny/gpio_arduino.h"
-#include "esphome/components/tuya/tuya_low_power_uart.h"
+#include "esphome/components/tuya/tuya_low_power.h"
 #include "esphome/components/uart/uart_component_libretiny.h"
 #include "esphome/core/component.h"
 #include "esphome/core/log.h"
